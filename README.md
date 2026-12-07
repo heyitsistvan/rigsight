@@ -1,0 +1,103 @@
+# Rigsight
+
+Rigsight is a portable PC diagnostics tool written in Rust, for answering "is this computer OK?" — hardware, temperatures, storage health, stress tests and system problems in one exe. It runs on Windows for now.
+
+Rigsight is an unofficial re-implementation of **[SMD Win](https://github.com/paulchirila2026/SMDWin)** by Paul Chirilă. The original is a WPF/.NET application of about 150,000 lines. Rigsight follows its pages, its texts and its diagnostic rules, and re-writes them on [egui](https://github.com/emilk/egui), `sysinfo`, WMI, PDH and the Win32 API. It is a **partial port**, and the gaps are large: the table below lists what each page has and what it does not have yet, so nothing in the app pretends to do something it does not.
+
+> This project is not affiliated with or endorsed by the author of SMD Win. Bugs in Rigsight are Rigsight's, not the original's.
+
+## Status
+
+All 18 pages of the original's sidebar exist and work against real data. System Info, Temp & Stress, Benchmark, Storage, RAM Memory, Power, Applications, Windows Services, Tools, Drivers and Settings follow the original's layout; Dashboard, Network, Process Monitor, Startup Manager, Health Check, Event Viewer and BSOD / Crash keep Rigsight's earlier layout. The original's look is reproduced: its icons (Fluent UI System Icons), a title bar that follows the theme, Windows 11 style switches and settings rows, accent colours, and a sidebar with search that can be narrowed to icons. What each page does in Rigsight today:
+
+| Page | Ported | Not ported (yet) |
+|---|---|---|
+| **Dashboard** | One card per component (processor, graphics, memory, storage, network, battery, Windows) with live gauges, 10-minute history and status | Ping chart |
+| **System Info** | The original's layout: summary header (machine drawing by case type, Windows / license / power / uptime, "To check" list), one row per component with status (processor, memory slots and channels, disks with partition bars, graphics, displays, power plan and battery, network, peripherals, Windows timeline, protection chips for Defender, firewall, Secure Boot, TPM and BitLocker), then all details in cards; copy as text, HTML report | Turbo clock, P/E cores and TDP (need the original's processor database), Bluetooth version, screen size, PDF export. BitLocker state needs administrator rights |
+| **Temp & Stress** | The original's layout: test bar (processor, memory or both; stop after 3 / 10 / 30 / 60 min or never; chart length 1 / 5 / 10 min); processor and graphics cards with a temperature dial (load dial without a sensor), temperature, load and clock charts and a footer (power or base clock, voltage or sensor source, hottest core, throttling); all sensors in a table, click one to chart it; top processes; result checking, automatic stop and a throttling verdict with an explanation. Sensors come from LibreHardwareMonitor / OpenHardwareMonitor WMI, `nvidia-smi` and ACPI thermal zones | GPU stress test, intensity setting, whole-system test, gauge min / max reset, average column, per-core expander, Turbo Boost and fan control, sensors that need the kernel driver |
+| **Benchmark** | The original's layout: banner with checks before the test (charger, processor load, free space), progress per step while running, result summary afterwards; drawing of this computer (laptop, desktop, all-in-one or mini PC, from the detected case type) with a mark per component; general mark dial, performance class and class bar; cards for processor (single / multi thread), memory (bandwidth / latency), graphics and storage (sequential, 4K, write) with marks 1–10 on the original's scales; copy results; saved runs in `Data\Benchmark` | Graphics and compression tests, temperatures during the test, drive picker, Turbo switch |
+| **Storage** | The original's four tabs. Overview: one card per drive (drive drawing, partitions, interface and firmware, 60-second activity with response time and busy), health strip (dial, temperature, SMART summary, usage), TRIM state and free-space shortcuts. SMART: all-drives activity, verdict card and the full attribute table with the original's rules and every value explained, Windows reliability counters as fallback. Benchmark: sequential and random speed test. Space usage: folder treemap and the biggest folders | Surface scan, self-tests, Run TRIM, file-system check, clean-up recommendations, life-left estimate, 15-minute and 1-hour activity, SMART history, MFT-based space map and large-file list |
+| **RAM Memory** | The original's layout: usage dial with in-use and committed charts (available, cached, page file, hard faults); configuration (total, maximum, channel mode, speed and type, form factor, voltage, ECC, slots) with findings; one tile per slot with a drawn memory stick (or free slot); pattern memory test on free memory; Windows Memory Diagnostic launcher with its last result; corrected memory errors from the last 30 days; top processes | Memory timings and XMP / EXPO (Windows does not report them), separate basic / advanced tests |
+| **Power** | The original's two tabs. Battery: charge dial and tiles, condition from the original's rules (charging / stuck / worn), charge history, health card (capacity now against new, maker, cycles), battery saver threshold and what it changes, apps using the battery, graphics-card power draw. Power & sleep: plan dial and plans (switch with confirmation), processor mode, boost, processor-state range and USB suspend for plugged in and on battery, screen / sleep / hibernate timeouts, power button and lid, recent sleeps / wakes / starts / stops, what keeps the PC awake (admin), fast startup / hibernate / sleep type; `powercfg` battery report | Changing timeouts, processor settings and switches (shown read-only), keep awake, reset to defaults, Power check, Ultimate plan, wake sources and wake timers tabs, whole-PC power and cost estimates |
+| **Network** | Connection path with a test, traffic, adapters, diagnosis, ping monitor, traceroute, DNS lookup, port check, public IP, speed test, Wi-Fi networks | Automatic check with latencies, per-app connections, LAN scanner, LAN speed test, firewall rules, quick fixes, router admin page |
+| **Applications** | The original's layout: figures (programs, disk used, recent, possibly unwanted, publishers) with search; filters All / Large / Recent / Possibly unwanted / Drivers; sortable table with size bars and New / unwanted pills; side panel with the largest, recent and possibly unwanted programs, or the chosen program's details (size on disk, running processes, starts with Windows, location, uninstall command); uninstall (with confirmation), open folder, search online, copy | Program icons (letter tiles instead), update check (needs the network), Unused filter and last run (need administrator rights), signature check, change / repair |
+| **Windows Services** | The original's layout: counts, Key services / Non-Microsoft / All views, the state of the common switches (updates, SysMain, search index, telemetry, version hold; read-only), table with status, start type and risk labels, state filter and search; side panel with recent service problems from the event log, services of other makers, or the chosen service (description, risk, publisher, dependencies, advice); start / stop / restart (with confirmation, admin) | Turning the switches on or off, changing the start type, right-click menu, undo |
+| **Process Monitor** | Processes with CPU, memory, disk and path; end process (with confirmation) | Analyzer, pinned windows |
+| **Startup Manager** | Run keys and Startup folders, enable / disable with the same flag Task Manager uses (with confirmation) | Scheduled tasks |
+| **Tools** | The original's card layout: Repair Windows (SFC, DISM, CHKDSK, DNS flush, each in an administrator console after a confirmation), Clean up (temporary files older than 24 h, per-folder sizes, with confirmation), Tests & reports (memory test, System Information, Reliability Monitor, DirectX Diagnostic) and the Windows tool launchers | Reset Windows Update, print queue and icon cache; Auto-Clean, old components, hibernate file, Optimize; restore point, driver backup, BitLocker key, diagnostic package; USB monitor, shutdown timer, snapshots, history; update blocker |
+| **Health Check** | Real problems only: heat, drive verdicts, free space, memory, blue screens, unexpected shutdowns, devices, battery wear / not charging, activation, old updates; score; **HTML report** (also `--report`) with an optional workshop name | PDF report, diagnostic package |
+| **Event Viewer** | System and Application logs, filters, most frequent events, plain explanations for about 130 common events | — |
+| **BSOD / Crash** | Blue screens from minidump headers (admin) and the event log, STOP code names and the original's advice per code | Culprit driver (needs a stack walk of the dump) |
+| **Drivers** | The original's layout: "Needs attention" / "All good" banner with figures, devices with problems first (the code's meaning, what to do, copy ID, search online), filters and search, Basic view by device class and Advanced sortable table, side panel with the chosen device's details; opens Device Manager and optional driver updates | Driver backup, blocking driver updates, energy estimates, kernel driver list |
+| **Settings** | The original's layout of rows and switches: theme (light, dark or following Windows), accent colour (the original's colours or the Windows accent), icons-only sidebar, °C / °F, temperature thresholds, smartctl path, workshop name | Start with Windows, close-button behaviour, languages other than English, background monitoring, snapshots; Mica, density, animations, sounds; alerts and notifications, GPU alert, desktop widget and tray icon, sensor interval, battery saving, driver search provider |
+
+Not ported at all: the kernel-driver sensor stack (LibreHardwareMonitor library + PawnIO), so CPU temperature and fans on many machines need LibreHardwareMonitor running alongside; the four UI languages (English only); system tray and widget; automatic update check.
+
+## Requirements
+
+- Windows 10 or 11, 64-bit.
+- Optional, recommended: **administrator rights**. Without them the app runs, but SMART data, the crash dumps folder, some counters and every "change something" action are unavailable; the app says so where it matters, and the header has a **Run as administrator** button.
+- Optional: **[smartmontools](https://www.smartmontools.org/)** (`smartctl.exe`) for drive health. It is looked for in the path set in Settings, then on `PATH`, then in `C:\Program Files\smartmontools\bin`, then in a `Tools` folder next to the exe. Without it, Windows' own reliability counters are used when running as administrator.
+- Optional: **[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)** running (or OpenHardwareMonitor) for CPU temperature, clocks, voltages and fans on machines where Windows itself does not report them. Rigsight reads its WMI sensors; it does not ship a kernel driver. NVIDIA GPU sensors are read through `nvidia-smi` when the driver provides it.
+
+## Building
+
+```
+cargo build --release
+```
+
+The exe is `target\release\rigsight.exe`; it needs nothing else next to it. Published builds are made with `scripts\build-release.ps1`, which also keeps the build machine's folder paths out of the exe and writes the exe, a zip and checksums to `dist\`. Needs a recent stable Rust with the MSVC toolchain (edition 2024; developed with Rust 1.99).
+
+```
+cargo test          # the diagnostic rules (SMART verdicts, BSOD advice, battery, benchmark marks, health check, …)
+```
+
+## Command line
+
+```
+rigsight                           start the app
+rigsight --page storage            start on a page (dashboard, sysinfo, stress, benchmark, storage, ram, power,
+                                   network, apps, services, processes, startup, tools, health, events, crashes,
+                                   drivers, settings)
+rigsight --light | --dark          force the theme for this run
+rigsight --report [file.html]      run the health check, write the HTML report, print its path, exit
+rigsight --dump [file.json]        inventory, one live sample and SMART as JSON, exit
+rigsight --screenshot out.png [--page p] [--wait secs] [--size WxH] [--ppp scale]
+                                   open the window, save a screenshot after `wait` seconds, exit;
+                                   --size sets the window's inner size in pixels, --ppp the UI scale
+```
+
+Environment variable `RIGSIGHT_NET_TAB=<tab>` (e.g. `ping`, `wifi`) opens the Network page on that tab; it exists for screenshots.
+
+## What has been verified
+
+On one machine (Windows 10 22H2 laptop, AMD Ryzen, NVIDIA GPU, two NVMe drives), **not elevated, without smartctl and without LibreHardwareMonitor**:
+
+- Every page was opened and checked on screen (dark and light themes) against real data, at 1780×1120 pixels and 100 % scale; `--report` and `--dump` run from the release build.
+- 105 unit tests: the ported rules (SMART verdicts, BSOD advice, battery condition, benchmark scales, throttling), the health check, the parsers (smartctl JSON, event XML, dump headers, DNS packets, …) and small real runs of the disk, memory and processor test kernels.
+
+Not verified yet:
+
+- **Administrator paths:** real SMART data through smartctl, minidump parsing, TPM, `powercfg /requests`, the Windows reliability-counter fallback — covered by unit tests only.
+- **Sensors:** the LibreHardwareMonitor / OpenHardwareMonitor and ACPI thermal-zone readers returned nothing on the test machine (it has neither), so CPU temperature, fans and voltages are untested on real hardware.
+- **Long-running tests from the window:** the stress test, benchmark, memory test and disk speed test were only run as small unit-test runs, never to completion from the UI of this build.
+- **Clicks:** screens were checked through screenshots, which cannot click. What only a click shows was not seen on screen: the title bar changing colour when the theme is switched while the window is open (it is right at start-up in both themes), a sensor row's highlight in Temp & Stress, and the sidebar search filtering as you type.
+- **Actions that change the system or use the network** were deliberately never executed during development: service start/stop, end process, startup toggle, uninstall, power-plan switch, temp-file clean-up, SFC/DISM/CHKDSK, ping/DNS/traceroute/speed test/public IP. Each one only runs from its button, and the ones that change something ask first.
+
+Known limitations: a blue screen and the unexpected restart it causes are matched by time (within 30 minutes) so they count once; if the PC stayed off for longer after a crash, the Health Check may list it as both. The suspected driver of a crash is not identified (that needs a stack walk of the dump). During development the app exited with an error twice in about fifty screenshot runs and the cause was not found; since 0.1.1 such an exit writes `Data\crash.log`, which is what is needed to fix it.
+
+## Data and privacy
+
+- Everything the app writes (settings, reports, benchmark results) goes to a `Data` folder next to the exe, so it can run from a USB stick. If that folder is not writable, `%LOCALAPPDATA%\rigsight` is used.
+- The app makes **no network connection on its own**. Network tests (ping, DNS, speed test, …) run only when their button is pressed.
+- Nothing on the system is changed without a button press and a confirmation dialog that says what will happen.
+- Child processes (smartctl, nvidia-smi, Windows tools) are started without a console window.
+- If the app crashes, the error and where it happened are added to `Data\crash.log`. Nothing is sent anywhere; attach that file to a bug report if you want to.
+
+## Credits and license
+
+- **SMD Win** © Paul Chirilă — design, pages, texts and the diagnostic rules Rigsight follows (SMART verdicts, BSOD advice, battery condition, benchmark scales, throttling explanations…). Files that port a specific original file say so in their header.
+- Rigsight is licensed, like the original, under the **GNU General Public License v3.0 or later** — see [LICENSE](LICENSE).
+- Icons: **Fluent UI System Icons** © 2020 Microsoft Corporation (MIT), as used by SMD Win, plus SMD Win's own drawings in the same style.
+- Libraries: egui/eframe/egui_extras, resvg, sysinfo, wmi, windows-rs, winreg, serde, chrono, image, parking_lot, ureq — each under its own license (MIT / Apache-2.0).
+- Full notices: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

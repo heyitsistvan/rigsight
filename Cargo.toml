@@ -1,0 +1,77 @@
+[package]
+name = "rigsight"
+version = "0.3.0"
+edition = "2024"
+description = "PC diagnostics tool; an unofficial Rust re-implementation of SMD Win by Paul Chirilă"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "rigsight"
+path = "src/main.rs"
+
+[dependencies]
+chrono = "0.4.45"
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links"] }
+egui = "0.38.0"
+# svg: the Fluent icons (src/icons.rs) are drawn as small SVGs.
+egui_extras = { version = "0.38.0", default-features = false, features = ["svg"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+parking_lot = "0.13.0"
+# The window handle eframe gives, for the title bar colours (src/caption.rs); the version eframe uses.
+raw-window-handle = "0.6.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.156"
+sysinfo = "0.40.5"
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls", "gzip"] }
+winreg = "0.56.0"
+wmi = "0.18.4"
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_EventLog",
+    "Win32_System_Com",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Memory",
+    "Win32_System_Performance",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+# Only for the test that checks every icon parses (the same version egui_extras uses).
+usvg = "0.50.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+# Line tables go into a separate rigsight.pdb (MSVC), so a crash log's backtrace can be resolved on the build
+# machine; the exe itself stays small. Published builds go through scripts/build-release.ps1.
+debug = "line-tables-only"
+strip = "none"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
