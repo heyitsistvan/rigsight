@@ -590,22 +590,45 @@ fn done_lines(ui: &mut Ui, r: &BenchResult, checks: &[Check]) {
     });
 }
 
+/// The width a label needs on one line.
+fn text_width(ui: &Ui, text: &RichText) -> f32 {
+    egui::WidgetText::from(text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x
+}
+
+/// Puts a tile of the given width into a wrapping row. A `Frame` on its own takes whatever is left of the row and
+/// wraps its text inside, a letter or two per line; asking for the width first makes the row start a new line instead.
+fn wrapping_tile<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let row = ui.max_rect().width();
+    ui.allocate_ui_with_layout(vec2(width.min(row), 0.0), Layout::left_to_right(Align::Min), |ui| {
+        if width <= row {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        }
+        add(ui)
+    })
+    .inner
+}
+
 /// A soft pill: a tinted background, a dot and the text in the status colour (the original's BenchPill).
 fn soft_pill(ui: &mut Ui, st: Status, text: &str, tip: Option<&str>) {
     let c = st.color();
-    let resp = Frame::new()
-        .fill(mix(p().card, c, 0.13))
-        .corner_radius(CornerRadius::same(11))
-        .inner_margin(Margin { left: 9, right: 11, top: 3, bottom: 4 })
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (dot, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
-                ui.painter().circle_filled(dot.center(), 3.0, c);
-                ui.label(RichText::new(text).font(theme::bold(12.5)).color(c));
-            });
-        })
-        .response;
+    let label = RichText::new(text).font(theme::bold(12.5)).color(c);
+    // margins 9 + 11, dot 6, spacing 6, and a point to spare for rounding
+    let width = 9.0 + 6.0 + 6.0 + text_width(ui, &label) + 11.0 + 1.0;
+    let resp = wrapping_tile(ui, width, |ui| {
+        Frame::new()
+            .fill(mix(p().card, c, 0.13))
+            .corner_radius(CornerRadius::same(11))
+            .inner_margin(Margin { left: 9, right: 11, top: 3, bottom: 4 })
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (dot, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 3.0, c);
+                    ui.label(label);
+                });
+            })
+            .response
+    });
     if let Some(t) = tip {
         resp.on_hover_text(t);
     }
@@ -619,26 +642,33 @@ fn check_tile(ui: &mut Ui, c: &Check) {
     let (title, hint) = c.text.split_once(" — ").unwrap_or((&c.text, ""));
     let mut hint_chars = hint.chars();
     let hint: String = hint_chars.next().map(|f| f.to_uppercase().chain(hint_chars).collect()).unwrap_or_default();
-    let resp = Frame::new()
-        .fill(mix(pal.card, col, 0.10))
-        .corner_radius(CornerRadius::same(9))
-        .inner_margin(Margin { left: 8, right: 12, top: 6, bottom: 6 })
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 9.0;
-                let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-                ui.painter().rect_filled(r, CornerRadius::same(7), mix(pal.card, col, 0.18));
-                crate::icons::paint(ui, Rect::from_center_size(r.center(), vec2(15.0, 15.0)), c.icon, col);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(RichText::new(title).font(theme::bold(12.5)).color(col));
-                    if !hint.is_empty() {
-                        ui.label(RichText::new(&hint).size(11.5).color(pal.text_dim));
-                    }
+    let title = RichText::new(title).font(theme::bold(12.5)).color(col);
+    let hint = (!hint.is_empty()).then(|| RichText::new(&hint).size(11.5).color(pal.text_dim));
+    let text_w = text_width(ui, &title).max(hint.as_ref().map_or(0.0, |h| text_width(ui, h)));
+    // margins 8 + 12, icon 26, spacing 9, and a point to spare for rounding
+    let width = 8.0 + 26.0 + 9.0 + text_w + 12.0 + 1.0;
+    let resp = wrapping_tile(ui, width, |ui| {
+        Frame::new()
+            .fill(mix(pal.card, col, 0.10))
+            .corner_radius(CornerRadius::same(9))
+            .inner_margin(Margin { left: 8, right: 12, top: 6, bottom: 6 })
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 9.0;
+                    let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                    ui.painter().rect_filled(r, CornerRadius::same(7), mix(pal.card, col, 0.18));
+                    crate::icons::paint(ui, Rect::from_center_size(r.center(), vec2(15.0, 15.0)), c.icon, col);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(title);
+                        if let Some(h) = hint {
+                            ui.label(h);
+                        }
+                    });
                 });
-            });
-        })
-        .response;
+            })
+            .response
+    });
     if c.status != Status::Ok {
         resp.on_hover_text(&c.text);
     }

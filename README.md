@@ -6,6 +6,18 @@ It is based on **[SMD Win](https://github.com/paulchirila2026/SMDWin)** by Paul 
 
 > This project is not affiliated with or endorsed by the author of SMD Win. Bugs in Rigsight are Rigsight's own.
 
+![Dashboard](docs/screenshots/dashboard.png)
+
+## Screenshots
+
+| Temp & Stress | Storage |
+|---|---|
+| ![Temp & Stress](docs/screenshots/temp-stress.png) | ![Storage](docs/screenshots/storage.png) |
+| **RAM Memory** | **Settings (light theme)** |
+| ![RAM Memory](docs/screenshots/ram.png) | ![Settings in the light theme](docs/screenshots/settings-light.png) |
+
+Taken at the default window size (1480 × 960). Details that identify the test PC (model, part and serial numbers, device names, running programs) are covered with grey bars.
+
 ## Status
 
 All 18 pages exist and work against real data. The interface uses Fluent UI System Icons, a title bar that follows the theme, Windows 11 style switches and settings rows, accent colours, and a sidebar with search that can be narrowed to icons. What each page does today:
