@@ -129,8 +129,8 @@ fn right_column(ui: &mut Ui, cx: &mut Cx) -> bool {
     widgets::card(ui, |ui| {
         widgets::card_header_sub(ui, "info", "About", &format!("Rigsight {}", env!("CARGO_PKG_VERSION")));
         ui.label(widgets::dim(
-            "An unofficial Rust re-implementation of SMD Win by Paul Chirilă (github.com/paulchirila2026/SMDWin). \
-             Diagnostic rules (SMART verdict, BSOD advice, benchmark scale, battery checks) are ported from the original. \
+            "Based on SMD Win by Paul Chirilă (github.com/paulchirila2026/SMDWin), including its diagnostic rules \
+             (SMART verdicts, BSOD advice, benchmark scale, battery checks); not affiliated with its author. \
              Free software under the GNU GPL v3.0 or later. Icons: Fluent UI System Icons © Microsoft (MIT).",
         ));
         ui.label(widgets::dim("No telemetry. The internet is used only by buttons that say so (public IP, speed test)."));

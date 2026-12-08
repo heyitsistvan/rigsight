@@ -4,7 +4,7 @@ Rigsight is licensed under the GNU General Public License v3.0 or later (see [LI
 
 ## SMD Win
 
-Rigsight is an unofficial re-implementation of [SMD Win](https://github.com/paulchirila2026/SMDWin) by Paul Chirilă (GPL-3.0). Its design, pages, texts and diagnostic rules, and the icons it drew itself (graphics card, fan, Windows logo and the sidebar's Benchmark and Tools icons), are used under that licence.
+Rigsight is based on [SMD Win](https://github.com/paulchirila2026/SMDWin) by Paul Chirilă (GPL-3.0). Its design, pages, texts and diagnostic rules, and the icons it drew itself (graphics card, fan, Windows logo and the sidebar's Benchmark and Tools icons), are used under that licence.
 
 ## Fluent UI System Icons — `src/icons_data.rs`
 

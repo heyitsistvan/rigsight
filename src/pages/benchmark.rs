@@ -955,7 +955,7 @@ fn general_panel(ui: &Ui, area: Rect, general: Option<f64>) {
     let desc = wrapped(ui, &desc, theme::regular(12.5), pal.text_dim, w, 2, Align::Center);
     let note = wrapped(
         ui,
-        "Marks from 1 to 10, where 6 is a decent desktop of a few years ago. Rigsight's test kernels differ from SMD Win's, so the marks are estimates.",
+        "Marks from 1 to 10, where 6 is a decent desktop of a few years ago. Treat them as estimates.",
         theme::regular(11.5),
         pal.text_faint,
         w,

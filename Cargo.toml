@@ -2,7 +2,7 @@
 name = "rigsight"
 version = "0.3.0"
 edition = "2024"
-description = "PC diagnostics tool; an unofficial Rust re-implementation of SMD Win by Paul Chirilă"
+description = "Portable PC diagnostics tool: hardware, temperatures, drive health, stress tests and system problems"
 license = "GPL-3.0-or-later"
 publish = false
 
