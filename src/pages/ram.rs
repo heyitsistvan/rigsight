@@ -1222,7 +1222,7 @@ fn group_by_name(rows: &[ProcRow]) -> Vec<ProcLive> {
     let mut by_name: HashMap<String, ProcLive> = HashMap::new();
     for r in rows {
         let name = r.name.trim_end_matches(".exe");
-        if name.is_empty() || name == "System Idle Process" || name == "Idle" {
+        if !crate::collect::taskmgr::is_program(name) {
             continue;
         }
         let e = by_name.entry(name.to_string()).or_insert_with(|| ProcLive { name: name.to_string(), ..Default::default() });

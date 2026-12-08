@@ -17,7 +17,7 @@ pub struct ProcRow {
     pub exe: String,
     /// Share of the whole processor (0–100).
     pub cpu: f32,
-    /// Working set in bytes.
+    /// Private working set in bytes (Task Manager's "Memory").
     pub mem: u64,
     pub read_rate: f64,
     pub write_rate: f64,
@@ -105,6 +105,11 @@ impl Monitor {
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).max(1) as f32;
         let kind = ProcessRefreshKind::nothing().with_cpu().with_memory().with_disk_usage().with_exe(UpdateKind::OnlyIfNotSet);
         sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+        // Processor share and memory from Windows' process table, as Task Manager: it covers the processes this program
+        // cannot open (sysinfo reads 0 % for those), and "Memory" is the private working set (the full one counts
+        // shared memory in every process). sysinfo's figures only when the table cannot be read.
+        let mut table = crate::collect::taskmgr::ProcessTable::default();
+        let _ = table.read();
         let mut last = Instant::now();
         let mut first = true;
         loop {
@@ -120,6 +125,7 @@ impl Monitor {
             }
             sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
             sys.refresh_memory();
+            let figures = table.read();
             let dt = last.elapsed().as_secs_f64().max(0.1);
             last = Instant::now();
             let rows: Vec<ProcRow> = sys
@@ -128,13 +134,19 @@ impl Monitor {
                 .filter(|p| p.pid().as_u32() != 0)
                 .map(|p| {
                     let du = p.disk_usage();
+                    let pid = p.pid().as_u32();
+                    let (cpu, mem) = match &figures {
+                        // a process seen for the first time has no share yet
+                        Some(f) => (f.cpu.get(&pid).copied().unwrap_or(0.0), f.private.get(&pid).copied().unwrap_or_else(|| p.memory())),
+                        None => ((p.cpu_usage() / cores).clamp(0.0, 100.0), p.memory()),
+                    };
                     ProcRow {
-                        pid: p.pid().as_u32(),
+                        pid,
                         parent: p.parent().map(|x| x.as_u32()),
                         name: p.name().to_string_lossy().to_string(),
                         exe: p.exe().map(|e| e.display().to_string()).unwrap_or_default(),
-                        cpu: (p.cpu_usage() / cores).clamp(0.0, 100.0),
-                        mem: p.memory(),
+                        cpu,
+                        mem,
                         read_rate: du.read_bytes as f64 / dt,
                         write_rate: du.written_bytes as f64 / dt,
                         run_secs: p.run_time(),

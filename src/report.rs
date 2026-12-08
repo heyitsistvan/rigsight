@@ -161,7 +161,7 @@ pub fn html(r: &ReportInput) -> String {
     // ── live snapshot ──
     let l = r.live;
     h.push_str("<h2>At the time of the report</h2><table>");
-    row(&mut h, "Processor load", &format!("{:.0} %", l.cpu_load));
+    row(&mut h, "Processor load", &format!("{:.0} %", l.cpu_util));
     row(&mut h, "Processor temperature", &temp(l.cpu_temp.map(|t| t as f64), r.fahrenheit));
     if let Some(g) = l.primary_gpu() {
         row(&mut h, "Graphics temperature", &temp(g.temp.map(|t| t as f64), r.fahrenheit));

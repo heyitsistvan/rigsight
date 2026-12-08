@@ -1,6 +1,6 @@
 [package]
 name = "rigsight"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 description = "Portable PC diagnostics tool: hardware, temperatures, drive health, stress tests and system problems"
 license = "GPL-3.0-or-later"
@@ -27,9 +27,11 @@ ureq = { version = "3.6.0", default-features = false, features = ["native-tls", 
 winreg = "0.56.0"
 wmi = "0.18.4"
 windows = { version = "0.62.2", features = [
+    "Wdk_System_SystemInformation",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_WiFi",
     "Win32_NetworkManagement_Ndis",

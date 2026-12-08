@@ -55,6 +55,7 @@ fn dump(out: Option<String>) {
     let smart = std::thread::spawn(move || collect::smart::scan(&disks)).join().unwrap_or_default();
     let live_json = serde_json::json!({
         "cpu_load": live.cpu_load,
+        "cpu_util": live.cpu_util,
         "cpu_mhz": live.cpu_mhz,
         "cpu_base_mhz": live.cpu_base_mhz,
         "cpu_temp": live.cpu_temp,

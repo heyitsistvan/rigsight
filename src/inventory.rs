@@ -624,7 +624,10 @@ pub fn collect() -> Inventory {
     if let Some(r) = wb.first() {
         inv.battery.present = true;
         inv.battery.name = r.s("Name");
-        inv.battery.design_voltage_mv = r.u("DesignVoltage").filter(|v| *v > 0);
+        // Many batteries report their present voltage as DesignVoltage. Read the present one too: a "design" value
+        // equal to it is not the nominal voltage, and comparing against it would hide a low battery.
+        let now_mv = wmiq::query_ns(r"ROOT\WMI", "SELECT Voltage FROM BatteryStatus").ok().and_then(|rows| rows.first().and_then(|r| r.u("Voltage")));
+        inv.battery.design_voltage_mv = nominal_voltage_mv(r.u("DesignVoltage"), now_mv);
         inv.battery.chemistry = match r.u("Chemistry") {
             Some(3) => "Lead acid",
             Some(4) => "Nickel cadmium",
@@ -756,4 +759,23 @@ fn collect_disks(inv: &mut Inventory) {
         });
     }
     inv.disks.sort_by_key(|d| d.index);
+}
+
+/// The battery's nominal voltage, or None when Windows' "design voltage" is really the present one (within 50 mV
+/// of the voltage measured at the same moment) or missing.
+pub fn nominal_voltage_mv(design_mv: Option<u64>, now_mv: Option<u64>) -> Option<u64> {
+    let d = design_mv.filter(|v| *v > 0)?;
+    if now_mv.is_some_and(|n| n.abs_diff(d) <= 50) { None } else { Some(d) }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn design_voltage_equal_to_the_present_one_is_not_nominal() {
+        assert_eq!(super::nominal_voltage_mv(Some(16_962), Some(16_962)), None);
+        assert_eq!(super::nominal_voltage_mv(Some(16_962), Some(16_930)), None);
+        assert_eq!(super::nominal_voltage_mv(Some(15_360), Some(16_962)), Some(15_360));
+        assert_eq!(super::nominal_voltage_mv(Some(15_360), None), Some(15_360));
+        assert_eq!(super::nominal_voltage_mv(Some(0), Some(16_962)), None);
+    }
 }

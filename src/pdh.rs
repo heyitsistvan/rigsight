@@ -90,3 +90,34 @@ impl Drop for Pdh {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcard_counters_list_instances_that_appear_later() {
+        // each collection lists the instances of that moment, so programs started later (and their graphics
+        // engines) are counted
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let Some(mut p) = Pdh::new() else { return };
+        let Some(i) = p.add(r"\Process(*)\ID Process") else { return };
+        p.collect();
+        // cmd waits for input on its pipe until it is ended below
+        let mut child = Command::new("cmd.exe")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .expect("start cmd");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        p.collect();
+        let seen = p.array(i).iter().any(|(_, v)| *v as u32 == child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(seen, "pid {} not listed", child.id());
+    }
+}

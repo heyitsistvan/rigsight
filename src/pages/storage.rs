@@ -260,11 +260,12 @@ fn num(v: i64) -> String {
     if v < 0 { format!("-{out}") } else { out }
 }
 
-/// Free / total space the way the original writes it: "3.4 GB", "72 GB", "1.2 TB".
+/// Free / total space in the units Explorer and the other pages use (1 GB = 1024³ bytes), in the original's
+/// short form: "3.4 GB", "72 GB", "1.2 TB". A drive's rated capacity uses `util::fmt_size_dec` instead.
 fn gb_text(bytes: u64) -> String {
-    let gb = bytes as f64 / 1e9;
+    let gb = bytes as f64 / 1_073_741_824.0;
     if gb >= 1000.0 {
-        format!("{:.1} TB", gb / 1000.0)
+        format!("{:.1} TB", gb / 1024.0)
     } else if gb >= 10.0 {
         format!("{gb:.0} GB")
     } else {
@@ -2458,9 +2459,11 @@ mod tests {
         assert_eq!(powered_on_text(24 * 800), "19,200 h · 2.2 years");
         assert_eq!(age_text(4321), "180 days powered on");
         assert_eq!(age_text(24 * 365 * 3), "3 years powered on");
-        assert_eq!(gb_text(3_400_000_000), "3.4 GB");
-        assert_eq!(gb_text(72_000_000_000), "72 GB");
-        assert_eq!(gb_text(1_200_000_000_000), "1.2 TB");
+        assert_eq!(gb_text(3_650_722_202), "3.4 GB");
+        assert_eq!(gb_text(77_309_411_328), "72 GB");
+        assert_eq!(gb_text(1_319_413_953_331), "1.2 TB");
+        // a 512 GB drive's partition as Explorer shows it
+        assert_eq!(gb_text(511_420_000_000), "476 GB");
         assert_eq!(response_text(Some(0.0)), "idle");
         assert_eq!(response_text(Some(0.4)), "<1 ms");
         assert_eq!(response_text(Some(3.25)), "3.2 ms");

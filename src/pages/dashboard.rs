@@ -108,7 +108,7 @@ fn cpu_card(ui: &mut Ui, cx: &mut Cx, live: &Live) {
     let (st, st_text) = match live.cpu_temp {
         Some(t) if t >= cx.settings.cpu_temp_crit => (Status::Crit, "Hot"),
         Some(t) if t >= cx.settings.cpu_temp_warn => (Status::Warn, "Warm"),
-        _ if live.cpu_load > 90.0 => (Status::Info, "Busy"),
+        _ if live.cpu_util > 90.0 => (Status::Info, "Busy"),
         _ => (Status::Ok, "OK"),
     };
     widgets::card_h(ui, CARD_H, |ui| {
@@ -118,7 +118,7 @@ fn cpu_card(ui: &mut Ui, cx: &mut Cx, live: &Live) {
         card_body(
             ui,
             |ui| {
-                widgets::ring_gauge(ui, GAUGE, Some(live.cpu_load / 100.0), &format!("{:.0}", live.cpu_load), "%", "load", 0.85);
+                widgets::ring_gauge(ui, GAUGE, Some(live.cpu_util / 100.0), &format!("{:.0}", live.cpu_util), "%", "load", 0.85);
             },
             |ui| {
                 let h = &live.history;
@@ -136,12 +136,12 @@ fn cpu_card(ui: &mut Ui, cx: &mut Cx, live: &Live) {
                         ui.label(widgets::faint(format!("source: {}", live.cpu_temp_source)));
                     }
                 } else {
-                    let max = h.cpu_load.max_last(WINDOW).unwrap_or(0.0);
-                    chart_title(ui, "Load", &format!("highest {max:.0}%"), &format!("{:.0}%", live.cpu_load));
+                    let max = h.cpu_util.max_last(WINDOW).unwrap_or(0.0);
+                    chart_title(ui, "Load", &format!("highest {max:.0}%"), &format!("{:.0}%", live.cpu_util));
                     widgets::chart(
                         ui,
                         vec2(ui.available_width(), chart_h(ui)),
-                        &[Series { data: &h.cpu_load.last_n(WINDOW), color: p().chart_line, fill: true }],
+                        &[Series { data: &h.cpu_util.last_n(WINDOW), color: p().chart_line, fill: true }],
                         &ChartOpts { min: Some(0.0), max: Some(100.0), capacity: WINDOW, fmt: |v| format!("{v:.0}%"), ..Default::default() },
                     );
                     ui.label(widgets::faint("No CPU temperature sensor readable — run LibreHardwareMonitor for temperatures"));
