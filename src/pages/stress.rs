@@ -707,8 +707,8 @@ impl Page {
                 range: range_of(temp_row, deg),
             },
             None => Dial {
-                frac: Some(live.cpu_load / 100.0),
-                value: format!("{:.0}", live.cpu_load),
+                frac: Some(live.cpu_util / 100.0),
+                value: format!("{:.0}", live.cpu_util),
                 unit: "%",
                 caption: "load".into(),
                 warn_from: 0.85,
@@ -743,9 +743,9 @@ impl Page {
         };
         let load = ChartCell {
             label: "Load",
-            note: h.cpu_load.max_last(win).map(|m| format!("highest {m:.0}% · {wl}")).unwrap_or_default(),
-            value: pct(live.cpu_load),
-            data: h.cpu_load.last_n(win),
+            note: h.cpu_util.max_last(win).map(|m| format!("highest {m:.0}% · {wl}")).unwrap_or_default(),
+            value: pct(live.cpu_util),
+            data: h.cpu_util.last_n(win),
             opts: ChartOpts { capacity: win, min: Some(0.0), max: Some(100.0), y_labels: false, fmt: |v| format!("{v:.0}%"), ..Default::default() },
             empty: None,
             scale: None,

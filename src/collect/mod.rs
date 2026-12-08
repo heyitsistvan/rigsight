@@ -25,4 +25,5 @@ pub mod space;
 pub mod startup;
 pub mod stress;
 pub mod sysfacts;
+pub mod taskmgr;
 pub mod trim;

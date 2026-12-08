@@ -6,6 +6,7 @@
 //! Temperature sources, best first: LibreHardwareMonitor / OpenHardwareMonitor WMI (when that app is running),
 //! nvidia-smi (NVIDIA GPUs), the ACPI thermal-zone counter. Missing values stay `None` and are shown as "—".
 
+use crate::collect::taskmgr::{self, Luid, ProcessTable};
 use crate::pdh::Pdh;
 use crate::wmiq::{self, RowExt};
 use parking_lot::RwLock;
@@ -106,6 +107,8 @@ pub struct GpuLive {
     pub mem_clock_mhz: Option<f32>,
     pub power_w: Option<f32>,
     pub fan_pct: Option<f32>,
+    /// Where `load` comes from: "Windows" (Task Manager's figure) or "nvidia-smi".
+    pub load_source: &'static str,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -154,6 +157,8 @@ pub struct ProcLive {
 #[derive(Default)]
 pub struct History {
     pub cpu_load: Ring,
+    /// `Live::cpu_util` over time, for the charts
+    pub cpu_util: Ring,
     pub cpu_temp: Ring,
     pub cpu_mhz: Ring,
     pub cpu_power: Ring,
@@ -175,7 +180,12 @@ pub struct Live {
     pub tick: u64,
     #[allow(dead_code)]
     pub started: Option<Instant>,
+    /// Share of time the logical processors were busy (% Processor Time). The rules (throttling, full load,
+    /// the benchmark's busy check) use this: it reaches 100 % when every thread is busy, at any clock.
     pub cpu_load: f32,
+    /// The load as Task Manager shows it (% Processor Utility, capped at 100): busy time scaled by the clock
+    /// against the base clock. For display.
+    pub cpu_util: f32,
     pub cpu_per_core: Vec<f32>,
     pub cpu_mhz: Option<f64>,
     pub cpu_base_mhz: Option<f64>,
@@ -241,7 +251,7 @@ pub fn start(ctx: egui::Context) -> Shared {
     shared
 }
 
-/// Takes one complete sample synchronously (for `--dump`). Waits ~1.2 s so rates and loads are meaningful.
+/// Takes one complete sample synchronously (for `--dump`). Takes ~2 s: the second sample gives per-process CPU.
 pub fn sample_once() -> Live {
     let shared: Shared = Arc::new(RwLock::new(Live::default()));
     let mut s = Sampler::new();
@@ -263,6 +273,8 @@ struct PdhIdx {
     pdisk_write: Option<usize>,
     pdisk_latency: Option<usize>,
     thermal: Option<usize>,
+    utility: Option<usize>,
+    gpu_engine: Option<usize>,
 }
 
 struct Sampler {
@@ -280,6 +292,13 @@ struct Sampler {
     lhm_cache: Vec<Sensor>,
     minmax: HashMap<String, (f32, f32)>,
     battery_wmi_ok: bool,
+    /// graphics adapter names by LUID, to match the GPU Engine counters to the GPUs
+    adapters: HashMap<Luid, String>,
+    /// Windows' process table: processor share and private memory of every process, those it cannot open included.
+    procs: ProcessTable,
+    /// When the rate counters (PDH, sysinfo CPU) took their first reading. The first sample waits a full interval
+    /// after it, so its loads cover a second, not the few milliseconds the setup took.
+    primed: Instant,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -311,8 +330,9 @@ fn parse_nv(v: &str) -> Option<f32> {
 
 impl Sampler {
     fn new() -> Self {
-        let sys = sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing())
+        let mut sys = sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing())
             .unwrap_or_else(|_| sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing()).expect("sysinfo"));
+        sys.refresh_cpu_usage();
         let nets = sysinfo::Networks::new_with_refreshed_list().ok();
         let gpus = sysinfo::Gpus::new_with_refreshed_list().ok();
         let mut pdh = Pdh::new();
@@ -327,6 +347,8 @@ impl Sampler {
             pdisk_write: None,
             pdisk_latency: None,
             thermal: None,
+            utility: None,
+            gpu_engine: None,
         };
         if let Some(p) = pdh.as_mut() {
             idx.perf = p.add(r"\Processor Information(_Total)\% Processor Performance");
@@ -339,8 +361,13 @@ impl Sampler {
             idx.pdisk_write = p.add(r"\PhysicalDisk(*)\Disk Write Bytes/sec");
             idx.pdisk_latency = p.add(r"\PhysicalDisk(*)\Avg. Disk sec/Transfer");
             idx.thermal = p.add(r"\Thermal Zone Information(*)\High Precision Temperature");
+            idx.utility = p.add(r"\Processor Information(_Total)\% Processor Utility");
+            idx.gpu_engine = p.add(r"\GPU Engine(*)\Utilization Percentage");
             p.collect();
         }
+        let mut procs = ProcessTable::default();
+        let _ = procs.read();
+        let primed = Instant::now();
         Self {
             sys,
             nets,
@@ -356,6 +383,9 @@ impl Sampler {
             lhm_cache: Vec::new(),
             minmax: HashMap::new(),
             battery_wmi_ok: true,
+            adapters: taskmgr::adapter_names(),
+            procs,
+            primed,
         }
     }
 
@@ -506,6 +536,9 @@ impl Sampler {
 
     fn sample(&mut self, shared: &Shared) {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
+        if self.tick == 0 {
+            std::thread::sleep(Duration::from_millis(1000).saturating_sub(self.primed.elapsed()));
+        }
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f64().max(0.2);
         self.last = now;
@@ -542,6 +575,11 @@ impl Sampler {
 
         // ── CPU ──
         let cpu_load = self.sys.global_cpu_usage();
+        let cpu_util = match (&self.pdh, self.idx.utility) {
+            (Some(p), Some(i)) => p.value(i).map(|v| v.clamp(0.0, 100.0) as f32),
+            _ => None,
+        }
+        .unwrap_or(cpu_load);
         let per_core: Vec<f32> = self.sys.cpus().iter().map(|c| c.usage()).collect();
         let ncpu = per_core.len().max(1) as f32;
         let (mut cpu_mhz, mut base_mhz) = (None, None);
@@ -636,6 +674,7 @@ impl Sampler {
                     name: model,
                     vendor: gpu.vendor().unwrap_or("").to_string(),
                     load: gpu.usage(),
+                    load_source: "Windows",
                     vram_used: gpu.used_memory(),
                     vram_total: gpu.total_memory(),
                     ..Default::default()
@@ -655,7 +694,10 @@ impl Sampler {
                 }
             };
             g.temp = g.temp.or(nv.temp);
-            g.load = nv.util.or(g.load);
+            if nv.util.is_some() {
+                g.load = nv.util;
+                g.load_source = "nvidia-smi";
+            }
             g.clock_mhz = nv.clock;
             g.mem_clock_mhz = nv.mem_clock;
             g.power_w = nv.power;
@@ -665,6 +707,19 @@ impl Sampler {
             }
             if let Some(t) = nv.mem_total_mb {
                 g.vram_total = Some((t as u64) * 1024 * 1024);
+            }
+        }
+        // Task Manager's load (the busiest engine) wins over nvidia-smi's, which counts the time anything ran at
+        // the current clock and so reads 25-45 % on an idle card at 300 MHz, and over sysinfo's, which adds all
+        // engines together.
+        if let (Some(p), Some(i)) = (&self.pdh, self.idx.gpu_engine) {
+            let by_luid = taskmgr::busiest_engine(&p.array(i));
+            for g in gpus.iter_mut() {
+                let found = by_luid.iter().find(|(luid, _)| self.adapters.get(luid).is_some_and(|n| n.eq_ignore_ascii_case(&g.name) || n.contains(&g.name) || g.name.contains(n.as_str())));
+                if let Some((_, v)) = found {
+                    g.load = Some(*v);
+                    g.load_source = "Windows";
+                }
             }
         }
         // LHM GPU sensors fill what is still missing
@@ -701,7 +756,7 @@ impl Sampler {
                     }
                 };
                 add("Temperature", SensorKind::Temperature, g.temp, src);
-                add("Load", SensorKind::Load, g.load, "Windows");
+                add("Load", SensorKind::Load, g.load, if g.load_source.is_empty() { "Windows" } else { g.load_source });
                 add("Clock", SensorKind::Clock, g.clock_mhz, src);
                 add("Memory clock", SensorKind::Clock, g.mem_clock_mhz, src);
                 add("Power", SensorKind::Power, g.power_w, src);
@@ -726,7 +781,7 @@ impl Sampler {
                     });
                 }
             };
-            add("Load", SensorKind::Load, Some(cpu_load));
+            add("Load", SensorKind::Load, Some(cpu_util));
             add("Frequency", SensorKind::Clock, cpu_mhz.map(|v| v as f32));
         }
         {
@@ -811,17 +866,27 @@ impl Sampler {
         let mut top_mem = Vec::new();
         let mut pcount = 0;
         if do_procs {
+            // From Windows' process table, as Task Manager: it covers the processes this program cannot open (sysinfo
+            // reads 0 % for those), and "Memory" is the private working set (the full one counts shared memory in
+            // every process). sysinfo's figures only when the table cannot be read.
+            let table = self.procs.read();
             let mut by_name: HashMap<String, ProcLive> = HashMap::new();
             for p in self.sys.processes().values() {
                 pcount += 1;
                 let name = p.name().to_string_lossy().trim_end_matches(".exe").to_string();
-                if name.is_empty() || name == "System Idle Process" || name == "Idle" {
+                if !taskmgr::is_program(&name) {
                     continue;
                 }
+                let pid = p.pid().as_u32();
+                let (cpu, mem) = match &table {
+                    // a process seen for the first time has no share yet
+                    Some(t) => (t.cpu.get(&pid).copied().unwrap_or(0.0), t.private.get(&pid).copied().unwrap_or_else(|| p.memory())),
+                    None => (p.cpu_usage() / ncpu, p.memory()),
+                };
                 let e = by_name.entry(name.clone()).or_insert_with(|| ProcLive { name, ..Default::default() });
                 e.count += 1;
-                e.cpu += p.cpu_usage() / ncpu;
-                e.mem += p.memory();
+                e.cpu += cpu;
+                e.mem += mem;
             }
             let mut v: Vec<ProcLive> = by_name.into_values().collect();
             v.sort_by(|a, b| b.cpu.partial_cmp(&a.cpu).unwrap_or(std::cmp::Ordering::Equal));
@@ -836,6 +901,7 @@ impl Sampler {
         let mut g = shared.write();
         g.tick = self.tick;
         g.cpu_load = cpu_load;
+        g.cpu_util = cpu_util;
         g.cpu_per_core = per_core;
         g.cpu_mhz = cpu_mhz;
         g.cpu_base_mhz = base_mhz;
@@ -874,6 +940,7 @@ impl Sampler {
         let gpu = g.primary_gpu().cloned();
         let h = &mut g.history;
         h.cpu_load.push(cpu_load);
+        h.cpu_util.push(cpu_util);
         h.cpu_temp.push(cpu_temp.unwrap_or(f32::NAN));
         h.cpu_mhz.push(cpu_mhz.map(|v| v as f32).unwrap_or(f32::NAN));
         h.cpu_power.push(cpu_power.unwrap_or(f32::NAN));
