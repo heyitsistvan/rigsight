@@ -4,8 +4,10 @@
 //! and keeps short histories for the charts. The UI only reads the shared snapshot.
 //!
 //! Temperature sources, best first: LibreHardwareMonitor / OpenHardwareMonitor WMI (when that app is running),
+//! the PawnIO sensor driver (processor temperature, when installed and Rigsight runs as administrator),
 //! nvidia-smi (NVIDIA GPUs), the ACPI thermal-zone counter. Missing values stay `None` and are shown as "—".
 
+use crate::collect::cputemp::{self, CpuTemps, SensorDriver};
 use crate::collect::taskmgr::{self, Luid, ProcessTable};
 use crate::pdh::Pdh;
 use crate::wmiq::{self, RowExt};
@@ -191,6 +193,8 @@ pub struct Live {
     pub cpu_base_mhz: Option<f64>,
     pub cpu_temp: Option<f32>,
     pub cpu_temp_source: String,
+    /// What the PawnIO sensor driver gave: its state (installed, elevated, supported) and its readings.
+    pub cpu_sensor: CpuTemps,
     pub cpu_core_temps: Vec<f32>,
     pub cpu_power_w: Option<f32>,
     pub cpu_vcore: Option<f32>,
@@ -227,6 +231,25 @@ impl Live {
     pub fn primary_gpu(&self) -> Option<&GpuLive> {
         self.gpus.iter().max_by_key(|g| g.vram_total.unwrap_or(0))
     }
+    /// Why no processor temperature is readable and what would make one readable: one sentence for the pages
+    /// that would show it.
+    pub fn cpu_temp_hint(&self) -> String {
+        match &self.cpu_sensor.driver {
+            SensorDriver::NotInstalled => "Windows does not give the processor temperature. Install the sensor driver in Settings → Sensors, \
+                                           or run LibreHardwareMonitor."
+                .into(),
+            SensorDriver::NeedsAdmin => "The sensor driver is installed; reading it needs administrator rights. Restart Rigsight as administrator.".into(),
+            SensorDriver::NotRunning(code) => format!("The sensor driver is installed but {} (error {code}).", not_running(*code)),
+            SensorDriver::Unsupported(why) => format!("{why} LibreHardwareMonitor may read it."),
+            SensorDriver::Reading => "The sensor driver gave no processor temperature.".into(),
+        }
+    }
+}
+
+/// What a `SensorDriver::NotRunning` code means: 2 and 3 say the driver's device does not exist, so the driver is not
+/// loaded; anything else came from the driver itself.
+pub fn not_running(code: u32) -> &'static str {
+    if matches!(code, 2 | 3) { "not loaded" } else { "did not answer" }
 }
 
 pub type Shared = Arc<RwLock<Live>>;
@@ -299,6 +322,9 @@ struct Sampler {
     /// When the rate counters (PDH, sysinfo CPU) took their first reading. The first sample waits a full interval
     /// after it, so its loads cover a second, not the few milliseconds the setup took.
     primed: Instant,
+    /// The PawnIO sensor driver, and its last reading (the reader itself waits between attempts to open it).
+    cpu_reader: cputemp::Reader,
+    cpu_sensor: CpuTemps,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -386,6 +412,8 @@ impl Sampler {
             adapters: taskmgr::adapter_names(),
             procs,
             primed,
+            cpu_reader: cputemp::Reader::new(),
+            cpu_sensor: CpuTemps::default(),
         }
     }
 
@@ -571,6 +599,7 @@ impl Sampler {
             self.lhm_cache = self.read_hw_monitor();
             self.nv_cache = self.read_nvidia_smi();
         }
+        self.cpu_sensor = self.cpu_reader.read();
         let battery = if self.tick % 5 == 1 || self.tick <= 2 { Some(self.read_battery()) } else { None };
 
         // ── CPU ──
@@ -613,6 +642,29 @@ impl Sampler {
                 .map(|s| s.value)
                 .or_else(|| cpu_t.iter().map(|s| s.value).reduce(f32::max))
         };
+        // The sensor driver's readings, when LibreHardwareMonitor gives no processor temperature.
+        let driver_temp = if lhm_cpu_temp.is_none() && matches!(self.cpu_sensor.driver, SensorDriver::Reading) {
+            let hardware = self.sys.cpus().first().map(|c| c.brand().trim().to_string()).unwrap_or_default();
+            for (name, t) in self.cpu_sensor.sensors.clone() {
+                let (mn, mx) = self.track(&format!("CPU/PawnIO/{name}"), t);
+                sensors.push(Sensor {
+                    group: "CPU".into(),
+                    hardware: hardware.clone(),
+                    name,
+                    kind: SensorKind::Temperature,
+                    value: t,
+                    min: mn,
+                    max: mx,
+                    source: "PawnIO",
+                });
+            }
+            self.cpu_sensor.package
+        } else {
+            None
+        };
+        if driver_temp.is_some() {
+            sources.push("PawnIO".into());
+        }
         let core_temps: Vec<f32> = sensors
             .iter()
             .filter(|s| s.group == "CPU" && s.kind == SensorKind::Temperature && s.name.starts_with("CPU Core #"))
@@ -640,9 +692,10 @@ impl Sampler {
                 .collect();
             thermal_zone = zones.into_iter().reduce(f32::max);
         }
-        let (cpu_temp, cpu_temp_source) = match (lhm_cpu_temp, thermal_zone) {
-            (Some(t), _) => (Some(t), sources.first().cloned().unwrap_or_default()),
-            (None, Some(t)) => (Some(t), "ACPI thermal zone".to_string()),
+        let (cpu_temp, cpu_temp_source) = match (lhm_cpu_temp, driver_temp, thermal_zone) {
+            (Some(t), _, _) => (Some(t), sources.first().cloned().unwrap_or_default()),
+            (None, Some(t), _) => (Some(t), "PawnIO".to_string()),
+            (None, None, Some(t)) => (Some(t), "ACPI thermal zone".to_string()),
             _ => (None, String::new()),
         };
         if lhm_cpu_temp.is_none() {
@@ -907,6 +960,7 @@ impl Sampler {
         g.cpu_base_mhz = base_mhz;
         g.cpu_temp = cpu_temp;
         g.cpu_temp_source = cpu_temp_source;
+        g.cpu_sensor = self.cpu_sensor.clone();
         g.cpu_core_temps = core_temps;
         g.cpu_power_w = cpu_power;
         g.cpu_vcore = vcore;

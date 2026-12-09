@@ -377,7 +377,7 @@ impl Page {
         let i = &self.inputs;
         let mut rows: Vec<(Status, &str, String)> = Vec::new();
         let temp_line = match (i.cpu_temp_max, i.gpu_temp_max) {
-            (None, None) => (Status::Idle, "No temperature sensor readable (see Temp & Stress)".to_string()),
+            (None, None) => (Status::Idle, "No temperature sensor readable (see Settings → Sensors)".to_string()),
             (c, g) => {
                 let st = if c.is_some_and(|t| t >= i.cpu_temp_warn) || g.is_some_and(|t| t >= 82.0) { Status::Warn } else { Status::Ok };
                 (st, format!("Processor {} · graphics {}", fmt_temp(c), fmt_temp(g)))

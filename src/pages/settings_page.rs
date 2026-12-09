@@ -4,13 +4,22 @@
 //! right. Only settings Rigsight has are shown; changes are saved at once.
 
 use super::{Cx, Page as PageTrait};
-use crate::settings::{Accent, ThemeChoice};
+use crate::collect::cputemp::SensorDriver;
+use crate::collect::pawnio::{self, InstallOutcome};
+use crate::settings::{Accent, ThemeChoice, fmt_temp};
 use crate::theme::{mix, p};
-use crate::widgets::{self, Status};
+use crate::widgets::{self, Confirm, Status};
 use egui::{Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 #[derive(Default)]
-pub struct Page {}
+pub struct Page {
+    confirm: Option<Confirm>,
+    /// The sensor driver's installer while it runs: its outcome arrives here.
+    installing: Option<Receiver<InstallOutcome>>,
+}
+
+const INSTALL_TAG: &str = "install-sensor-driver";
 
 impl PageTrait for Page {
     fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
@@ -28,6 +37,8 @@ impl PageTrait for Page {
                 ui.spacing_mut().item_spacing = spacing;
                 ui.set_width(lw);
                 changed |= left_column(ui, cx);
+                ui.add_space(10.0);
+                self.sensors_card(ui, cx);
             });
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = spacing;
@@ -37,6 +48,109 @@ impl PageTrait for Page {
         });
         if changed {
             *cx.settings_changed = true;
+        }
+        if widgets::confirm_dialog(ui.ctx(), &mut self.confirm).as_deref() == Some(INSTALL_TAG) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(pawnio::install());
+                ctx.request_repaint();
+            });
+            self.installing = Some(rx);
+        }
+        self.install_result(ui, cx);
+    }
+}
+
+impl Page {
+    /// Sensors: the PawnIO driver that reads the processor temperature: whether it works, and what to do when not.
+    fn sensors_card(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let (sensor, tick, source) = {
+            let live = cx.live.read();
+            (live.cpu_sensor.clone(), live.tick, live.cpu_temp_source.clone())
+        };
+        let version = sensor.version.as_deref().filter(|v| !v.is_empty()).map(|v| format!("PawnIO {v}")).unwrap_or_else(|| "PawnIO".into());
+        widgets::card(ui, |ui| {
+            widgets::card_header_sub(ui, "developer_board", "Sensors", "Processor temperature through the PawnIO driver");
+            let desc = match &sensor.driver {
+                _ if tick == 0 => "Checking…".to_string(),
+                SensorDriver::Reading => match sensor.package {
+                    Some(t) => format!("Working: {version}, processor at {}", fmt_temp(Some(t))),
+                    None => format!("Working: {version}, but it gave no processor temperature"),
+                },
+                SensorDriver::NotInstalled => "Not installed. Windows does not give the processor temperature; this signed, open-source \
+                                               driver reads it from the processor. Comes with Rigsight."
+                    .to_string(),
+                SensorDriver::NeedsAdmin => format!("Installed ({version}). Reading it needs administrator rights."),
+                SensorDriver::NotRunning(code) => format!("Installed ({version}) but {} (error {code}).", crate::sampler::not_running(*code)),
+                SensorDriver::Unsupported(why) if sensor.version.is_some() => format!("Installed ({version}), but it cannot read this processor. {why}"),
+                SensorDriver::Unsupported(why) => why.clone(),
+            };
+            widgets::setting_row(ui, true, "Sensor driver", &desc, |ui| {
+                if self.installing.is_some() {
+                    ui.label(widgets::dim("Installing…"));
+                    widgets::spinner(ui);
+                } else if tick > 0 {
+                    match sensor.driver {
+                        SensorDriver::NotInstalled => {
+                            if widgets::primary_button(ui, "Install…").clicked() {
+                                let mut c = Confirm::new(
+                                    INSTALL_TAG,
+                                    "Install the sensor driver?",
+                                    format!(
+                                        "Rigsight runs the PawnIO {} installer that comes with it. PawnIO is a signed, open-source driver \
+                                         by namazso that lets Rigsight read the processor's temperature sensors. Windows asks for \
+                                         administrator permission first.\n\nReading the temperatures also needs Rigsight to run as \
+                                         administrator. PawnIO then appears in Windows' installed apps, where it can be removed.",
+                                        pawnio::INSTALLER_VERSION
+                                    ),
+                                    "Install",
+                                );
+                                c.danger = false;
+                                self.confirm = Some(c);
+                            }
+                        }
+                        SensorDriver::NeedsAdmin => {
+                            if widgets::button(ui, "🛡 Run as administrator").clicked() && crate::util::restart_elevated() {
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            let from = match source.as_str() {
+                "" => "None readable".to_string(),
+                "ACPI thermal zone" => "The ACPI thermal zone: a motherboard reading that is often not the processor's".to_string(),
+                s => s.to_string(),
+            };
+            widgets::setting_row(ui, false, "Processor temperature from", &from, |_| {});
+        });
+    }
+
+    /// Reports how the installer ended, once it has.
+    fn install_result(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let Some(rx) = &self.installing else { return };
+        let outcome = match rx.try_recv() {
+            Ok(o) => o,
+            Err(TryRecvError::Empty) => {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => InstallOutcome::Failed("the installer thread stopped".into()),
+        };
+        self.installing = None;
+        if matches!(outcome, InstallOutcome::Installed | InstallOutcome::RestartNeeded) {
+            crate::collect::cputemp::retry_soon();
+        }
+        match outcome {
+            InstallOutcome::Installed if crate::util::is_elevated() => {
+                cx.toast(Status::Ok, "Sensor driver installed. The processor temperature appears in a few seconds.")
+            }
+            InstallOutcome::Installed => cx.toast(Status::Ok, "Sensor driver installed. Run Rigsight as administrator to read the processor temperature."),
+            InstallOutcome::RestartNeeded => cx.toast(Status::Warn, "Sensor driver installed. Restart Windows to start it."),
+            InstallOutcome::Cancelled => cx.toast(Status::Info, "Sensor driver not installed: cancelled."),
+            InstallOutcome::Failed(e) => cx.toast(Status::Crit, format!("Sensor driver not installed: {e}")),
         }
     }
 }
@@ -128,10 +242,18 @@ fn right_column(ui: &mut Ui, cx: &mut Cx) -> bool {
     ui.add_space(10.0);
     widgets::card(ui, |ui| {
         widgets::card_header_sub(ui, "info", "About", &format!("Rigsight {}", env!("CARGO_PKG_VERSION")));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(widgets::dim("Made by"));
+            ui.hyperlink_to("Pixobit Solutions (pixobit.eu)", env!("CARGO_PKG_HOMEPAGE"));
+            ui.label(widgets::dim("·"));
+            ui.hyperlink_to("Source code on GitHub", env!("CARGO_PKG_REPOSITORY"));
+        });
         ui.label(widgets::dim(
             "Based on SMD Win by Paul Chirilă (github.com/paulchirila2026/SMDWin), including its diagnostic rules \
              (SMART verdicts, BSOD advice, benchmark scale, battery checks); not affiliated with its author. \
-             Free software under the GNU GPL v3.0 or later. Icons: Fluent UI System Icons © Microsoft (MIT).",
+             Free software under the GNU GPL v3.0 or later. Icons: Fluent UI System Icons © Microsoft (MIT). \
+             Sensor driver: PawnIO by namazso (driver GPL-2.0, modules LGPL-2.1).",
         ));
         ui.label(widgets::dim("No telemetry. The internet is used only by buttons that say so (public IP, speed test)."));
         ui.label(widgets::dim(format!("Running as administrator: {}", if crate::util::is_elevated() { "yes" } else { "no" })));

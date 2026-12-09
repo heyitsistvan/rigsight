@@ -1,4 +1,4 @@
-# Builds the published release of Rigsight: an exe and a zip (exe + README + LICENSE) in dist\, with SHA-256 sums.
+# Builds the published release of Rigsight: an exe and a zip (exe + README + licences) in dist\, with SHA-256 sums.
 # Local source paths (which contain the builder's user name) are replaced by neutral ones in the binary.
 # Usage: powershell -File scripts\build-release.ps1
 $ErrorActionPreference = 'Stop'
@@ -30,6 +30,8 @@ if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 New-Item -ItemType Directory -Force (Join-Path $dist $name) | Out-Null
 Copy-Item $exe (Join-Path $dist "$name.exe")
 Copy-Item $exe, LICENSE, README.md, THIRD-PARTY-NOTICES.md (Join-Path $dist $name)
+# the PawnIO modules built into the exe are LGPL-2.1: their licence text goes with them
+Copy-Item assets\pawnio\COPYING (Join-Path $dist "$name\PawnIO-modules-COPYING.txt")
 Compress-Archive -Path (Join-Path $dist "$name\*") -DestinationPath (Join-Path $dist "$name.zip")
 Remove-Item -Recurse -Force (Join-Path $dist $name)
 # ASCII, one "hash  name" line each, so `sha256sum -c SHA256SUMS.txt` can check it.

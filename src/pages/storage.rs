@@ -1601,6 +1601,7 @@ fn drive_picker(ui: &mut Ui, id: &str, disks: &[DiskInfo], selected: &mut Option
     };
     let current = disks.iter().find(|d| Some(d.index) == *selected).map(name).unwrap_or_default();
     egui::ComboBox::from_id_salt(id).width(300.0).height(400.0).selected_text(RichText::new(current).size(14.0).color(p().text)).show_ui(ui, |ui| {
+        widgets::soft_selection(ui);
         for d in disks {
             ui.selectable_value(selected, Some(d.index), name(d));
         }

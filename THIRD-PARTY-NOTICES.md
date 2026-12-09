@@ -35,6 +35,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## PawnIO — `assets/pawnio/`
+
+The exe contains three files from the PawnIO project by namazso, redistributed unmodified; details, versions and checksums in [assets/pawnio/README.md](assets/pawnio/README.md).
+
+- **`PawnIO_setup.exe` 2.2.0**: the official signed installer of the PawnIO driver, run only from Settings → Sensors after a confirmation. The driver is under the GNU General Public License 2.0, with an exception for independent programs that use it only through its device I/O control interface, which is how Rigsight uses it. Source: https://github.com/namazso/PawnIO. The signed installer itself is proprietary; its author allows redistributing it (PawnIO.Modules wiki, "Using PawnIO Modules", Licensing considerations: "Proprietary, however redistribution of installer is allowed").
+- **`AMDFamily17.bin` and `IntelMSR.bin` (PawnIO.Modules 0.2.12)**: signed modules, under the GNU Lesser General Public License 2.1 (`PawnIO-modules-COPYING.txt` in the release zip, `assets/pawnio/COPYING` in the source). Source: https://github.com/namazso/PawnIO.Modules.
+
 ## Rust libraries
 
 egui, eframe and egui_extras; resvg, usvg and tiny-skia (icon drawing); sysinfo, wmi, windows-rs, winreg, serde, serde_json, chrono, image, parking_lot and ureq, with their dependencies. Each is under its own licence (MIT and/or Apache-2.0, a few others for small dependencies); see each crate's page on crates.io.

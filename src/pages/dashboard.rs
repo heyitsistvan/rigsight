@@ -144,7 +144,7 @@ fn cpu_card(ui: &mut Ui, cx: &mut Cx, live: &Live) {
                         &[Series { data: &h.cpu_util.last_n(WINDOW), color: p().chart_line, fill: true }],
                         &ChartOpts { min: Some(0.0), max: Some(100.0), capacity: WINDOW, fmt: |v| format!("{v:.0}%"), ..Default::default() },
                     );
-                    ui.label(widgets::faint("No CPU temperature sensor readable — run LibreHardwareMonitor for temperatures"));
+                    ui.add(egui::Label::new(widgets::faint(live.cpu_temp_hint())).wrap());
                 }
             },
         );

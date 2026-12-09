@@ -4,6 +4,9 @@ version = "0.3.2"
 edition = "2024"
 description = "Portable PC diagnostics tool: hardware, temperatures, drive health, stress tests and system problems"
 license = "GPL-3.0-or-later"
+authors = ["Pixobit Solutions"]
+homepage = "https://pixobit.eu"
+repository = "https://github.com/heyitsistvan/rigsight"
 publish = false
 
 [[bin]]
@@ -60,6 +63,8 @@ windows = { version = "0.62.2", features = [
 ] }
 
 [dev-dependencies]
+# Only for the tests that pin the SHA-256 of the bundled PawnIO installer and modules.
+sha2 = "0.11.1"
 # Only for the test that checks every icon parses (the same version egui_extras uses).
 usvg = "0.50.0"
 

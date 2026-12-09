@@ -61,6 +61,14 @@ fn dump(out: Option<String>) {
         "cpu_base_mhz": live.cpu_base_mhz,
         "cpu_temp": live.cpu_temp,
         "cpu_temp_source": live.cpu_temp_source,
+        // the sensor driver: its state, what it read and the raw values behind them, for reports from other machines
+        "cpu_sensor": {
+            "driver": format!("{:?}", live.cpu_sensor.driver),
+            "version": live.cpu_sensor.version,
+            "package": live.cpu_sensor.package,
+            "sensors": live.cpu_sensor.sensors,
+            "diag": live.cpu_sensor.diag,
+        },
         "cpu_power_w": live.cpu_power_w,
         "gpus": live.gpus,
         "mem_used": live.mem_used,

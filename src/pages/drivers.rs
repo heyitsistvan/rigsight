@@ -1295,8 +1295,7 @@ fn advanced_table(ui: &mut Ui, list: &mut [&Device], sort: &mut (SortKey, bool),
         ui.set_width(ui.available_width());
         ui.style_mut().interaction.selectable_labels = false;
         // a soft selection like the Basic list's, instead of the solid accent row
-        ui.visuals_mut().selection.bg_fill = mix(pal.card, pal.accent, 0.2);
-        ui.visuals_mut().selection.stroke.color = pal.text;
+        widgets::soft_selection(ui);
         let table = TableBuilder::new(ui)
             .id_salt("drv_adv")
             .striped(true)

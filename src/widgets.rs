@@ -55,6 +55,15 @@ pub fn dim(text: impl Into<String>) -> RichText {
     RichText::new(text).color(p().text_dim)
 }
 
+/// A soft selection for dropdowns and lists: the accent blended into the card, under the normal text colour. The
+/// theme's solid accent is meant for selected text; on whole items it leaves dark text on blue in the light theme.
+pub fn soft_selection(ui: &mut Ui) {
+    let pal = p();
+    let v = ui.visuals_mut();
+    v.selection.bg_fill = mix(pal.card, pal.accent, 0.2);
+    v.selection.stroke.color = pal.text;
+}
+
 pub fn faint(text: impl Into<String>) -> RichText {
     RichText::new(text).color(p().text_faint).size(12.0)
 }

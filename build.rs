@@ -23,6 +23,7 @@ fn main() {
     let mut res = winresource::WindowsResource::new();
     res.set_icon(ico.to_str().expect("OUT_DIR is not valid UTF-8"))
         .set("ProductName", "Rigsight")
+        .set("CompanyName", "Pixobit Solutions")
         // Task Manager and the "Open with" list show this as the program's name
         .set("FileDescription", "Rigsight")
         .set("OriginalFilename", "rigsight.exe")

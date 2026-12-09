@@ -486,7 +486,7 @@ enum BelowDial {
     /// A test runs: progress to the stop time (None without one) and the time left.
     Run(Option<f32>, String),
     /// A short dim line, with its explanation on hover.
-    Line(&'static str, &'static str),
+    Line(&'static str, String),
 }
 
 struct ChartCell {
@@ -496,7 +496,7 @@ struct ChartCell {
     data: Vec<f32>,
     opts: ChartOpts,
     /// Shown instead of the chart while there is no reading at all.
-    empty: Option<&'static str>,
+    empty: Option<String>,
     /// The top of the scale, written at the chart's top left.
     scale: Option<String>,
 }
@@ -520,8 +520,8 @@ fn has_data(d: &[f32]) -> bool {
 }
 
 /// A chart's "no reading" message, or `WAITING` before the sampler's first round (when nothing is known yet).
-fn missing(live: &Live, msg: &'static str) -> Option<&'static str> {
-    Some(if live.tick == 0 { WAITING } else { msg })
+fn missing(live: &Live, msg: impl Into<String>) -> Option<String> {
+    Some(if live.tick == 0 { WAITING.to_string() } else { msg.into() })
 }
 
 fn comp_card(ui: &mut Ui, r: Rect, c: &Comp) {
@@ -577,7 +577,7 @@ fn paint_dial(ui: &Ui, col: Rect, d: &Dial, below: Option<&BelowDial>, key: &str
             let g = text(ui, msg, theme::regular(11.5), pal.text_faint, col.width() - 8.0);
             let r = Rect::from_min_size(pos2(col.center().x - g.size().x / 2.0, col.bottom() - 18.0), g.size());
             ui.painter().galley(r.min, g, pal.text_faint);
-            hover(ui, r, (key, "below"), tip);
+            hover(ui, r, (key, "below"), tip.as_str());
         }
         None => {}
     }
@@ -602,7 +602,7 @@ fn chart_cell(ui: &mut Ui, r: Rect, c: &ChartCell, key: (&str, usize)) {
         ui.painter().galley(nr.min, ng, pal.text_faint);
     }
     let area = Rect::from_min_max(pos2(r.left(), r.top() + 30.0), r.max);
-    match c.empty.filter(|_| !has_data(&c.data)) {
+    match c.empty.as_deref().filter(|_| !has_data(&c.data)) {
         Some(msg) => paint_empty_chart(ui, area, msg),
         None => {
             let mut cu = child_ui(ui, area, (key.0, "chart", key.1));
@@ -720,7 +720,7 @@ impl Page {
                 let (frac, msg) = run_progress(s.elapsed, self.engine.as_ref().and_then(|e| e.config.duration));
                 Some(BelowDial::Run(frac, msg))
             }
-            (None, None) if live.tick > 0 => Some(BelowDial::Line("no temperature sensor", "Windows does not give the processor temperature. Start LibreHardwareMonitor: Rigsight reads the sensors it publishes.")),
+            (None, None) if live.tick > 0 => Some(BelowDial::Line("no temperature sensor", live.cpu_temp_hint())),
             (None, _) => None,
         };
 
@@ -738,7 +738,7 @@ impl Page {
                 fmt: |v| format!("{v:.0}°"),
                 ..Default::default()
             },
-            empty: missing(live, "No processor temperature is readable. Start LibreHardwareMonitor and Rigsight shows the sensors it publishes to Windows."),
+            empty: missing(live, live.cpu_temp_hint()),
             scale: None,
         };
         let load = ChartCell {
@@ -787,7 +787,7 @@ impl Page {
                 Some(v) => Foot::new("VCore", format!("{v:.3} V")),
                 None => {
                     let src = live.sources.iter().find(|s| s.contains("HardwareMonitor")).cloned().unwrap_or_else(|| if live.cpu_temp_source.is_empty() { "Windows counters".into() } else { live.cpu_temp_source.clone() });
-                    Foot::new("Sensor source", src).tip("Where the processor readings come from. Voltages, power and temperatures need LibreHardwareMonitor running.")
+                    Foot::new("Sensor source", src).tip("Where the processor readings come from. The sensor driver (Settings → Sensors) gives temperatures; voltages and power need LibreHardwareMonitor running.")
                 }
             },
             match hottest_core(core_temps) {
@@ -922,7 +922,7 @@ impl Page {
             status,
             dial,
             charts: [temp, load, clock],
-            below: Some(BelowDial::Line("monitored only", GPU_ONLY_MONITORED)),
+            below: Some(BelowDial::Line("monitored only", GPU_ONLY_MONITORED.into())),
             note: None,
             foot,
         }
@@ -1014,7 +1014,7 @@ impl Page {
                 return;
             }
             ui.label(widgets::dim("—"));
-            ui.add(egui::Label::new(widgets::faint("No sensors yet. For temperatures, fans and voltages start LibreHardwareMonitor (it publishes its sensors to Windows).")).wrap());
+            ui.add(egui::Label::new(widgets::faint(format!("No sensors yet. {} Fans and voltages need LibreHardwareMonitor running.", live.cpu_temp_hint()))).wrap());
             return;
         }
         let w = ui.available_width();
@@ -1263,6 +1263,7 @@ impl Page {
         };
         let button = button.corner_radius(CornerRadius::same(6)).min_size(vec2(0.0, 28.0));
         let (resp, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+            widgets::soft_selection(ui);
             for (secs, name) in RANGES {
                 if ui.selectable_label(self.window == secs, name).clicked() {
                     self.window = secs;
@@ -1323,7 +1324,7 @@ impl Page {
             };
             widgets::note(ui, vst, &v.detail);
             if max_temp.is_none() {
-                ui.label(widgets::faint("No processor temperature sensor was readable — start LibreHardwareMonitor to add temperatures to the verdict."));
+                ui.label(widgets::faint(format!("No processor temperature was readable, so the verdict leaves temperatures out. {}", live.cpu_temp_hint())));
             }
             for n in &s.notes {
                 widgets::note(ui, Status::Warn, n);
