@@ -10,6 +10,8 @@
 //!   rigsight --report [file.html]     run the health check and write the HTML report (default: Data\Reports), then exit
 //!   rigsight --screenshot out.png [--page p] [--wait secs] [--size WxH] [--ppp scale]
 //!                                     save a screenshot of the window, then exit (size in pixels, e.g. 1780x1120 --ppp 1)
+//!   rigsight --install-sensor-driver  (as administrator) install the bundled PawnIO driver on opening; what the
+//!                                     Enable temperature button restarts Rigsight with, after its confirmation
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -25,6 +27,7 @@ mod pages;
 mod pdh;
 mod report;
 mod sampler;
+mod sensor_setup;
 mod settings;
 mod theme;
 mod util;
@@ -67,6 +70,8 @@ fn dump(out: Option<String>) {
             "version": live.cpu_sensor.version,
             "package": live.cpu_sensor.package,
             "sensors": live.cpu_sensor.sensors,
+            "package_power": live.cpu_sensor.package_power,
+            "powers": live.cpu_sensor.powers,
             "diag": live.cpu_sensor.diag,
         },
         "cpu_power_w": live.cpu_power_w,
@@ -191,6 +196,9 @@ fn main() -> eframe::Result<()> {
             }
         }
         return Ok(());
+    }
+    if args.iter().any(|a| a == sensor_setup::INSTALL_ARG) {
+        sensor_setup::install_on_start();
     }
     let page = arg_value(&args, "--page").and_then(|s| PageId::from_slug(&s)).unwrap_or(PageId::Dashboard);
     let force_light = if args.iter().any(|a| a == "--light") {

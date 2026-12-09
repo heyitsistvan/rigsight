@@ -144,7 +144,20 @@ fn cpu_card(ui: &mut Ui, cx: &mut Cx, live: &Live) {
                         &[Series { data: &h.cpu_util.last_n(WINDOW), color: p().chart_line, fill: true }],
                         &ChartOpts { min: Some(0.0), max: Some(100.0), capacity: WINDOW, fmt: |v| format!("{v:.0}%"), ..Default::default() },
                     );
-                    ui.add(egui::Label::new(widgets::faint(live.cpu_temp_hint())).wrap());
+                    // before the first sample the driver state is only the default: no button yet
+                    match crate::sensor_setup::short_hint(&live.cpu_sensor.driver).filter(|_| live.tick > 0) {
+                        Some(hint) => {
+                            // the button at the right; the hint shortened to the room left of it
+                            ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                crate::sensor_setup::button(ui, &live.cpu_sensor.driver);
+                                ui.add(egui::Label::new(widgets::faint(hint)).truncate());
+                            });
+                        }
+                        None if live.tick > 0 => {
+                            ui.add(egui::Label::new(widgets::faint(live.cpu_temp_hint())).wrap());
+                        }
+                        None => {}
+                    }
                 }
             },
         );

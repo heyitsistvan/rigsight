@@ -478,6 +478,9 @@ impl eframe::App for App {
                 ctx.request_repaint();
             }
         });
+        if let Some((s, m)) = crate::sensor_setup::frame(&ctx) {
+            self.toasts.push((s, m, Instant::now()));
+        }
         self.toasts_ui(&ctx);
     }
 }

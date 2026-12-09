@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Part of Rigsight, an unofficial Rust re-implementation of SMD Win © Paul Chirilă.
 //! PawnIO, a signed kernel driver by namazso that runs small signed modules: the way Rigsight reads processor
-//! temperature registers. This module talks to the driver and installs it; [`super::cputemp`] decides what to read.
+//! temperature registers. This module talks to the driver and installs it; [`super::cpusensor`] decides what to read.
 //!
 //! Opening the device normally needs administrator rights. Nothing here installs or starts anything unless
 //! [`install`] is called, and that asks the user first through the UAC prompt.
@@ -119,10 +119,10 @@ fn wide(s: &str) -> Vec<u16> {
 // ───────────────────────────── installed? ─────────────────────────────
 
 const UNINSTALL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO";
-const SERVICE_KEY: &str = r"SYSTEM\CurrentControlSet\Services\PawnIO";
 
-/// The installed PawnIO version from its uninstall entry (64-bit registry view, then 32-bit); `Some("")` when only the
-/// driver's service is registered; None when PawnIO is not installed.
+/// The installed PawnIO version, from its uninstall entry (64-bit registry view, then 32-bit); None when PawnIO is not
+/// installed. Only that entry counts, as PawnIO's documentation says: uninstalling leaves the driver's service and
+/// package behind, and the driver stays loaded until Windows restarts.
 pub fn installed_version() -> Option<String> {
     use winreg::RegKey;
     use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
@@ -136,7 +136,7 @@ pub fn installed_version() -> Option<String> {
             }
         }
     }
-    hklm.open_subkey_with_flags(SERVICE_KEY, KEY_READ).ok().map(|_| String::new())
+    None
 }
 
 // ───────────────────────────── install ─────────────────────────────

@@ -2,7 +2,7 @@
 
 Rigsight reads the processor temperature through [PawnIO](https://pawnio.eu), a signed kernel driver by namazso that
 runs small signed modules and exposes them to programs through device I/O controls. These files are built into
-`rigsight.exe` (`src/collect/pawnio.rs`, `src/collect/cputemp.rs`) and are redistributed unmodified.
+`rigsight.exe` (`src/collect/pawnio.rs`, `src/collect/cpusensor.rs`) and are redistributed unmodified.
 
 | File | What it is | Version and source | SHA-256 |
 |------|------------|--------------------|---------|

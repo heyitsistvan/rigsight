@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Part of Rigsight, an unofficial Rust re-implementation of SMD Win © Paul Chirilă.
-//! Processor temperatures, read through the PawnIO driver ([`super::pawnio`]) with its signed modules.
+//! Processor temperatures and power, read through the PawnIO driver ([`super::pawnio`]) with its signed modules.
 //!
 //! AMD Ryzen and newer (families 17h–1Ah) keep their temperatures in System Management Network registers; Intel
 //! processors keep theirs in per-core and per-package thermal status MSRs, as a distance below TjMax. The register
 //! layout comes from AMD's Processor Programming Reference and Intel's Software Developer's Manual, as used by
 //! LibreHardwareMonitor (MPL-2.0); this is written from those register facts, without its code.
+//!
+//! Power comes from the processor's energy counters (AMD and Intel "RAPL"): each counts the energy used, in units the
+//! processor states, and the power is how much it grew since the previous read.
 //!
 //! [`Reader::read`] is meant to be called once a second. It opens the device and loads the module once; until that
 //! works it tries again at most every 10 s. It never reports a value it did not read.
@@ -37,6 +40,14 @@ const AMD_TCTL: u32 = 0x0005_9800;
 const IA32_THERM_STATUS: i64 = 0x19C;
 const IA32_PACKAGE_THERM_STATUS: i64 = 0x1B1;
 const MSR_TEMPERATURE_TARGET: i64 = 0x1A2;
+/// Energy counters: the unit register, then each 32-bit counter (wrapping) with the name it is shown under.
+const AMD_PWR_UNIT: i64 = 0xC001_0299;
+const AMD_ENERGY: &[(&str, i64)] = &[("Package power", 0xC001_029B)];
+const INTEL_RAPL_UNIT: i64 = 0x606;
+const INTEL_ENERGY: &[(&str, i64)] = &[("Package power", 0x611), ("Cores power", 0x639), ("Graphics power", 0x641)];
+/// Intel Atom models whose energy unit is counted differently (Linux's intel_rapl: Bay Trail, Merrifield, Cherry Trail,
+/// Moorefield) and SoFIA; Rigsight reads no power there rather than a wrong one.
+const INTEL_OTHER_ENERGY_UNIT: &[u32] = &[0x37, 0x4A, 0x4C, 0x5A, 0x5D];
 
 /// Whether the processor temperature can be read, and if not, why.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -56,15 +67,20 @@ pub enum SensorDriver {
 
 /// One reading of the processor temperatures.
 #[derive(Clone, Debug, Default)]
-pub struct CpuTemps {
+pub struct CpuSensors {
     pub driver: SensorDriver,
-    /// The installed PawnIO version: None when it is not installed, "" when it is installed without a version entry.
+    /// The installed PawnIO version; None when it is not installed (it may still be loaded after being removed, until
+    /// Windows restarts).
     pub version: Option<String>,
     /// The processor temperature to show, °C: Tdie on AMD, the package sensor on Intel (the hottest core on Intel
     /// processors without a package sensor).
     pub package: Option<f32>,
     /// Every sensor read this time, by name, °C.
     pub sensors: Vec<(String, f32)>,
+    /// The processor's power, W: from the second read on, while its energy counter can be read.
+    pub package_power: Option<f32>,
+    /// Every power reading, by name ("Package power", and on Intel "Cores power", "Graphics power"), W.
+    pub powers: Vec<(String, f32)>,
     /// Plain lines for a details view: the processor, the module, TjMax, the last problem.
     pub diag: Vec<String>,
 }
@@ -82,6 +98,9 @@ pub struct Reader {
     tjmax_raw: Option<u64>,
     /// The raw register values of the last read, for the details view (`--dump`): what a wrong reading came from.
     raw: Vec<String>,
+    /// Joules per count of the energy counters, and the unit register it came from; None when power is not read.
+    energy_unit: Option<(f64, u64)>,
+    counters: Vec<Counter>,
     driver: SensorDriver,
     version: Option<String>,
     last_try: Option<Instant>,
@@ -115,6 +134,8 @@ impl Reader {
             tjmax: (100.0, false),
             tjmax_raw: None,
             raw: Vec::new(),
+            energy_unit: None,
+            counters: Vec::new(),
             driver,
             version: None,
             last_try: None,
@@ -123,7 +144,7 @@ impl Reader {
     }
 
     /// Reads the temperatures now. Cheap enough to call every second.
-    pub fn read(&mut self) -> CpuTemps {
+    pub fn read(&mut self) -> CpuSensors {
         if RETRY_NOW.swap(false, Ordering::Relaxed) {
             self.last_try = None;
         }
@@ -131,14 +152,17 @@ impl Reader {
         if self.device.is_none() && !unsupported && self.last_try.is_none_or(|t| t.elapsed() >= RETRY) {
             self.connect();
         }
-        let mut out = CpuTemps { driver: self.driver.clone(), version: self.version.clone(), ..Default::default() };
+        let mut out = CpuSensors { driver: self.driver.clone(), version: self.version.clone(), ..Default::default() };
         self.raw.clear();
         if self.device.is_some() {
             let read = match self.kind {
                 Ok(Kind::Amd(layout)) => self.read_amd(layout, &mut out),
-                Ok(Kind::Intel { package_sensor }) => self.read_intel(package_sensor, &mut out),
+                Ok(Kind::Intel { package_sensor, .. }) => self.read_intel(package_sensor, &mut out),
                 Err(_) => Ok(()),
             };
+            if read.is_ok() {
+                self.read_power(&mut out);
+            }
             if let Err(code) = read {
                 // The driver stopped answering: drop the handle and try again later.
                 self.device = None;
@@ -148,6 +172,8 @@ impl Reader {
                 out.driver = self.driver.clone();
                 out.package = None;
                 out.sensors.clear();
+                out.package_power = None;
+                out.powers.clear();
             }
         }
         out.diag = self.diag();
@@ -199,13 +225,66 @@ impl Reader {
                 };
             }
         }
+        self.setup_energy(&device, kind);
         self.device = Some(device);
         self.driver = SensorDriver::Reading;
         self.problem = None;
     }
 
+    /// Reads the energy unit and lists the counters to follow. A processor without them (an Intel older than Sandy
+    /// Bridge) refuses the read; PawnIO turns that into an error code, and power is simply not shown.
+    fn setup_energy(&mut self, device: &Device, kind: Kind) {
+        self.energy_unit = None;
+        self.counters.clear();
+        let (unit_msr, list) = match kind {
+            Kind::Amd(_) => (AMD_PWR_UNIT, AMD_ENERGY),
+            Kind::Intel { power: true, .. } => (INTEL_RAPL_UNIT, INTEL_ENERGY),
+            Kind::Intel { power: false, .. } => return,
+        };
+        match device.execute("ioctl_read_msr", &[unit_msr], 1) {
+            Ok(v) => {
+                let raw = v.first().map(|&r| r as u64).unwrap_or(0);
+                self.energy_unit = energy_unit(raw).map(|u| (u, raw));
+                if self.energy_unit.is_some() {
+                    self.counters = list.iter().map(|&(name, msr)| Counter { name, msr, last: None }).collect();
+                }
+            }
+            Err(code) => self.problem = Some(format!("No energy counters (error {code}); power is not shown.")),
+        }
+    }
+
+    /// Power from each energy counter's growth since the previous read. A counter that cannot be read is dropped.
+    fn read_power(&mut self, out: &mut CpuSensors) {
+        let (Some(dev), Some((unit, _))) = (self.device.as_ref(), self.energy_unit) else { return };
+        let now = Instant::now();
+        let mut failed = Vec::new();
+        for c in &mut self.counters {
+            match dev.execute("ioctl_read_msr", &[c.msr], 1) {
+                Ok(v) => {
+                    let Some(&r) = v.first() else { continue };
+                    let count = r as u32;
+                    self.raw.push(format!("0x{:X} 0x{count:08X}", c.msr));
+                    if let Some((prev, at)) = c.last {
+                        if let Some(w) = watts(prev, count, unit, now.duration_since(at).as_secs_f64()) {
+                            out.powers.push((c.name.to_owned(), w));
+                        }
+                    }
+                    c.last = Some((count, now));
+                }
+                Err(code) => failed.push((c.msr, code)),
+            }
+        }
+        for (msr, code) in failed {
+            self.counters.retain(|c| c.msr != msr);
+            self.problem = Some(format!("Energy counter 0x{msr:X} could not be read (error {code})."));
+        }
+        // on a processor without integrated graphics (or with it idle and off) that counter stays at 0
+        out.powers.retain(|(name, w)| !(name == "Graphics power" && *w == 0.0));
+        out.package_power = out.powers.iter().find(|(n, _)| n == "Package power").map(|p| p.1);
+    }
+
     /// Tctl (and Tdie where AMD documents an offset) and each CCD. Err only when Tctl itself cannot be read.
-    fn read_amd(&mut self, layout: AmdLayout, out: &mut CpuTemps) -> Result<(), u32> {
+    fn read_amd(&mut self, layout: AmdLayout, out: &mut CpuSensors) -> Result<(), u32> {
         let Some(dev) = self.device.as_ref() else { return Ok(()) };
         let pci = self.pci.as_ref();
         let tctl_raw = smn(dev, pci, AMD_TCTL)?;
@@ -249,7 +328,7 @@ impl Reader {
     }
 
     /// The hottest core of processor group 0 and the package. Err only when no read at all succeeded.
-    fn read_intel(&mut self, package_sensor: bool, out: &mut CpuTemps) -> Result<(), u32> {
+    fn read_intel(&mut self, package_sensor: bool, out: &mut CpuSensors) -> Result<(), u32> {
         let Some(dev) = self.device.as_ref() else { return Ok(()) };
         let tjmax = self.tjmax.0;
         let mut any_ok = false;
@@ -342,6 +421,9 @@ impl Reader {
                 }
             }
             Err(_) => {}
+        }
+        if let Some((unit, raw)) = self.energy_unit {
+            d.push(format!("Energy unit: {:.3} µJ (unit register 0x{raw:X})", unit * 1e6));
         }
         if !self.raw.is_empty() {
             d.push(format!("Raw: {}", self.raw.join(", ")));
@@ -482,7 +564,15 @@ struct AmdLayout {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Amd(AmdLayout),
-    Intel { package_sensor: bool },
+    /// `power`: whether the energy counters use the usual unit (see [`INTEL_OTHER_ENERGY_UNIT`]).
+    Intel { package_sensor: bool, power: bool },
+}
+
+/// One energy counter and its last reading.
+struct Counter {
+    name: &'static str,
+    msr: i64,
+    last: Option<(u32, Instant)>,
 }
 
 fn classify(cpu: Option<&Cpu>) -> Result<Kind, String> {
@@ -493,7 +583,10 @@ fn classify(cpu: Option<&Cpu>) -> Result<Kind, String> {
             Ok(Kind::Amd(AmdLayout { ccd_base, ccd_count, family_1a, offset: amd_offset(&cpu.brand) }))
         }
         "AuthenticAMD" => Err(format!("The bundled sensor module reads AMD Ryzen and newer processors; this one is family {:X}h.", cpu.family)),
-        "GenuineIntel" if cpu.dts => Ok(Kind::Intel { package_sensor: cpu.ptm }),
+        "GenuineIntel" if cpu.dts => {
+            let power = !(cpu.family == 6 && INTEL_OTHER_ENERGY_UNIT.contains(&cpu.model));
+            Ok(Kind::Intel { package_sensor: cpu.ptm, power })
+        }
         "GenuineIntel" => Err("This Intel processor has no digital thermal sensor.".to_owned()),
         other => Err(format!("The bundled sensor modules read AMD and Intel processors; this one reports \"{other}\".")),
     }
@@ -556,6 +649,23 @@ fn intel_temp(status: u64, tjmax: f32, need_valid_bit: bool) -> Option<f32> {
     }
     let t = tjmax - ((status >> 16) & 0x7F) as f32;
     (t > 0.0).then_some(t)
+}
+
+/// Joules per count from the power-unit register: bits 12:8 give the energy unit as 1/2^n J (the same layout on AMD
+/// and Intel). None for a unit outside what processors use (n of 0 would be 1 J per count).
+fn energy_unit(raw: u64) -> Option<f64> {
+    let n = (raw >> 8) & 0x1F;
+    (n > 0).then(|| 1.0 / f64::from(1u32 << n))
+}
+
+/// Watts from two readings of a 32-bit energy counter `secs` apart. The counter wraps, so the difference is taken
+/// modulo 2^32. None for an interval too short to measure, or a result no processor reaches.
+fn watts(prev: u32, now: u32, unit: f64, secs: f64) -> Option<f32> {
+    if secs < 0.05 {
+        return None;
+    }
+    let w = f64::from(now.wrapping_sub(prev)) * unit / secs;
+    (w < 1000.0).then_some(w as f32)
 }
 
 /// TjMax from MSR_TEMPERATURE_TARGET bits 23:16; 100 °C when the processor reports 0.
@@ -637,6 +747,23 @@ mod tests {
     }
 
     #[test]
+    fn energy() {
+        // bits 12:8 = 16 (AMD Zen, Intel Sandy Bridge): 15.259 µJ per count
+        assert_eq!(energy_unit(0x000A_1003), Some(1.0 / 65536.0));
+        // bits 12:8 = 14 (most later Intel): 61.035 µJ per count
+        assert_eq!(energy_unit(0x000A_0E03), Some(1.0 / 16384.0));
+        assert_eq!(energy_unit(0x0000_0003), None);
+        // 15 W for one second at 1/16384 J per count
+        let unit = 1.0 / 16384.0;
+        assert_eq!(watts(1_000_000, 1_000_000 + 15 * 16384, unit, 1.0), Some(15.0));
+        // the counter wrapped between the reads
+        assert_eq!(watts(u32::MAX - 16383, 16384, unit, 1.0), Some(2.0));
+        assert_eq!(watts(5, 5, unit, 1.0), Some(0.0));
+        assert_eq!(watts(0, 16384, unit, 0.01), None); // too short to measure
+        assert_eq!(watts(0, 2_000_000_000, unit, 1.0), None); // 122 kW: not a reading
+    }
+
+    #[test]
     fn tjmax_values() {
         assert_eq!(tjmax(0x0064_0000), 100.0);
         assert_eq!(tjmax(0x0069_0000), 105.0);
@@ -668,8 +795,10 @@ mod tests {
         let zen5 = classify(Some(&cpu("AuthenticAMD", 0x1A, 0x24, "AMD Ryzen AI 9 HX 370", false, false)));
         assert_eq!(zen5, Ok(Kind::Amd(AmdLayout { ccd_base: 0x0005_99F0, ccd_count: 16, family_1a: true, offset: 0.0 })));
         assert!(classify(Some(&cpu("AuthenticAMD", 0x15, 0x30, "AMD A10-7850K", false, false))).unwrap_err().contains("family 15h"));
-        assert_eq!(classify(Some(&cpu("GenuineIntel", 6, 0x9E, "", true, true))), Ok(Kind::Intel { package_sensor: true }));
-        assert_eq!(classify(Some(&cpu("GenuineIntel", 6, 0x1A, "", true, false))), Ok(Kind::Intel { package_sensor: false }));
+        assert_eq!(classify(Some(&cpu("GenuineIntel", 6, 0x9E, "", true, true))), Ok(Kind::Intel { package_sensor: true, power: true }));
+        assert_eq!(classify(Some(&cpu("GenuineIntel", 6, 0x1A, "", true, false))), Ok(Kind::Intel { package_sensor: false, power: true }));
+        // Bay Trail counts energy in other units: no power
+        assert_eq!(classify(Some(&cpu("GenuineIntel", 6, 0x37, "", true, true))), Ok(Kind::Intel { package_sensor: true, power: false }));
         assert!(classify(Some(&cpu("GenuineIntel", 0xF, 0x02, "", false, false))).is_err());
         assert!(classify(Some(&cpu("HygonGenuine", 0x18, 0x00, "", true, false))).unwrap_err().contains("HygonGenuine"));
         assert!(classify(None).is_err());
@@ -699,8 +828,11 @@ mod tests {
         if t.driver != SensorDriver::Reading {
             assert!(t.package.is_none() && t.sensors.is_empty());
         }
-        if t.version.is_none() {
-            assert!(matches!(t.driver, SensorDriver::NotInstalled | SensorDriver::Unsupported(_)), "{:?}", t.driver);
+        // No device and no install: not installed. (A removed PawnIO stays loaded until Windows restarts, and then
+        // answers as an installed one does.)
+        let no_device = t.diag.iter().any(|d| d.contains("Opening PawnIO failed (error 2)") || d.contains("Opening PawnIO failed (error 3)"));
+        if t.version.is_none() && no_device {
+            assert_eq!(t.driver, SensorDriver::NotInstalled);
         }
         // Within 10 s a second read does not try the driver again.
         let tried = r.last_try;

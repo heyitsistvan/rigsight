@@ -7,7 +7,7 @@
 //! the PawnIO sensor driver (processor temperature, when installed and Rigsight runs as administrator),
 //! nvidia-smi (NVIDIA GPUs), the ACPI thermal-zone counter. Missing values stay `None` and are shown as "—".
 
-use crate::collect::cputemp::{self, CpuTemps, SensorDriver};
+use crate::collect::cpusensor::{self, CpuSensors, SensorDriver};
 use crate::collect::taskmgr::{self, Luid, ProcessTable};
 use crate::pdh::Pdh;
 use crate::wmiq::{self, RowExt};
@@ -194,7 +194,7 @@ pub struct Live {
     pub cpu_temp: Option<f32>,
     pub cpu_temp_source: String,
     /// What the PawnIO sensor driver gave: its state (installed, elevated, supported) and its readings.
-    pub cpu_sensor: CpuTemps,
+    pub cpu_sensor: CpuSensors,
     pub cpu_core_temps: Vec<f32>,
     pub cpu_power_w: Option<f32>,
     pub cpu_vcore: Option<f32>,
@@ -323,8 +323,8 @@ struct Sampler {
     /// after it, so its loads cover a second, not the few milliseconds the setup took.
     primed: Instant,
     /// The PawnIO sensor driver, and its last reading (the reader itself waits between attempts to open it).
-    cpu_reader: cputemp::Reader,
-    cpu_sensor: CpuTemps,
+    cpu_reader: cpusensor::Reader,
+    cpu_sensor: CpuSensors,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -412,8 +412,8 @@ impl Sampler {
             adapters: taskmgr::adapter_names(),
             procs,
             primed,
-            cpu_reader: cputemp::Reader::new(),
-            cpu_sensor: CpuTemps::default(),
+            cpu_reader: cpusensor::Reader::new(),
+            cpu_sensor: CpuSensors::default(),
         }
     }
 
@@ -653,6 +653,20 @@ impl Sampler {
                     name,
                     kind: SensorKind::Temperature,
                     value: t,
+                    min: mn,
+                    max: mx,
+                    source: "PawnIO",
+                });
+            }
+            // "Package power" is what `cpu_power` below takes as the processor's power
+            for (name, w) in self.cpu_sensor.powers.clone() {
+                let (mn, mx) = self.track(&format!("CPU/PawnIO/power/{name}"), w);
+                sensors.push(Sensor {
+                    group: "CPU".into(),
+                    hardware: hardware.clone(),
+                    name,
+                    kind: SensorKind::Power,
+                    value: w,
                     min: mn,
                     max: mx,
                     source: "PawnIO",

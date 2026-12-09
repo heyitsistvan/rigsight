@@ -4,22 +4,14 @@
 //! right. Only settings Rigsight has are shown; changes are saved at once.
 
 use super::{Cx, Page as PageTrait};
-use crate::collect::cputemp::SensorDriver;
-use crate::collect::pawnio::{self, InstallOutcome};
+use crate::collect::cpusensor::SensorDriver;
 use crate::settings::{Accent, ThemeChoice, fmt_temp};
 use crate::theme::{mix, p};
-use crate::widgets::{self, Confirm, Status};
+use crate::widgets::{self, Status};
 use egui::{Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
-use std::sync::mpsc::{Receiver, TryRecvError};
 
 #[derive(Default)]
-pub struct Page {
-    confirm: Option<Confirm>,
-    /// The sensor driver's installer while it runs: its outcome arrives here.
-    installing: Option<Receiver<InstallOutcome>>,
-}
-
-const INSTALL_TAG: &str = "install-sensor-driver";
+pub struct Page {}
 
 impl PageTrait for Page {
     fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
@@ -38,7 +30,7 @@ impl PageTrait for Page {
                 ui.set_width(lw);
                 changed |= left_column(ui, cx);
                 ui.add_space(10.0);
-                self.sensors_card(ui, cx);
+                sensors_card(ui, cx);
             });
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = spacing;
@@ -49,110 +41,59 @@ impl PageTrait for Page {
         if changed {
             *cx.settings_changed = true;
         }
-        if widgets::confirm_dialog(ui.ctx(), &mut self.confirm).as_deref() == Some(INSTALL_TAG) {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(pawnio::install());
-                ctx.request_repaint();
-            });
-            self.installing = Some(rx);
-        }
-        self.install_result(ui, cx);
     }
 }
 
-impl Page {
-    /// Sensors: the PawnIO driver that reads the processor temperature: whether it works, and what to do when not.
-    fn sensors_card(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let (sensor, tick, source) = {
-            let live = cx.live.read();
-            (live.cpu_sensor.clone(), live.tick, live.cpu_temp_source.clone())
-        };
-        let version = sensor.version.as_deref().filter(|v| !v.is_empty()).map(|v| format!("PawnIO {v}")).unwrap_or_else(|| "PawnIO".into());
-        widgets::card(ui, |ui| {
-            widgets::card_header_sub(ui, "developer_board", "Sensors", "Processor temperature through the PawnIO driver");
-            let desc = match &sensor.driver {
-                _ if tick == 0 => "Checking…".to_string(),
-                SensorDriver::Reading => match sensor.package {
-                    Some(t) => format!("Working: {version}, processor at {}", fmt_temp(Some(t))),
-                    None => format!("Working: {version}, but it gave no processor temperature"),
-                },
-                SensorDriver::NotInstalled => "Not installed. Windows does not give the processor temperature; this signed, open-source \
-                                               driver reads it from the processor. Comes with Rigsight."
-                    .to_string(),
-                SensorDriver::NeedsAdmin => format!("Installed ({version}). Reading it needs administrator rights."),
-                SensorDriver::NotRunning(code) => format!("Installed ({version}) but {} (error {code}).", crate::sampler::not_running(*code)),
-                SensorDriver::Unsupported(why) if sensor.version.is_some() => format!("Installed ({version}), but it cannot read this processor. {why}"),
-                SensorDriver::Unsupported(why) => why.clone(),
-            };
-            widgets::setting_row(ui, true, "Sensor driver", &desc, |ui| {
-                if self.installing.is_some() {
-                    ui.label(widgets::dim("Installing…"));
-                    widgets::spinner(ui);
-                } else if tick > 0 {
-                    match sensor.driver {
-                        SensorDriver::NotInstalled => {
-                            if widgets::primary_button(ui, "Install…").clicked() {
-                                let mut c = Confirm::new(
-                                    INSTALL_TAG,
-                                    "Install the sensor driver?",
-                                    format!(
-                                        "Rigsight runs the PawnIO {} installer that comes with it. PawnIO is a signed, open-source driver \
-                                         by namazso that lets Rigsight read the processor's temperature sensors. Windows asks for \
-                                         administrator permission first.\n\nReading the temperatures also needs Rigsight to run as \
-                                         administrator. PawnIO then appears in Windows' installed apps, where it can be removed.",
-                                        pawnio::INSTALLER_VERSION
-                                    ),
-                                    "Install",
-                                );
-                                c.danger = false;
-                                self.confirm = Some(c);
-                            }
-                        }
-                        SensorDriver::NeedsAdmin => {
-                            if widgets::button(ui, "🛡 Run as administrator").clicked() && crate::util::restart_elevated() {
-                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                            }
-                        }
-                        _ => {}
-                    }
+/// Sensors: the PawnIO driver that reads the processor temperature and power: whether it works, and the button that
+/// makes it work when it does not (see `crate::sensor_setup`).
+fn sensors_card(ui: &mut Ui, cx: &mut Cx) {
+    let (sensor, tick, source) = {
+        let live = cx.live.read();
+        (live.cpu_sensor.clone(), live.tick, live.cpu_temp_source.clone())
+    };
+    // removed PawnIO stays loaded until Windows restarts: it can still answer, without being installed
+    let installed = match sensor.version.as_deref() {
+        Some(v) => format!("Installed (PawnIO {v})"),
+        None => "Removed, but loaded until Windows restarts".to_string(),
+    };
+    widgets::card(ui, |ui| {
+        widgets::card_header_sub(ui, "developer_board", "Sensors", "Processor temperature and power through the PawnIO driver");
+        let desc = match &sensor.driver {
+            _ if tick == 0 => "Checking…".to_string(),
+            _ if crate::sensor_setup::installing() => "Installing…".to_string(),
+            SensorDriver::Reading => {
+                let temp = sensor.package.map(|t| format!("processor at {}", fmt_temp(Some(t))));
+                let power = sensor.package_power.map(|w| format!("{w:.1} W"));
+                let what = match (temp, power) {
+                    (Some(t), Some(w)) => format!("{t}, {w}"),
+                    (Some(t), None) => t,
+                    (None, _) => "but it gave no processor temperature".to_string(),
+                };
+                match &sensor.version {
+                    Some(v) => format!("Working: PawnIO {v}, {what}"),
+                    None => format!("Working until Windows restarts (PawnIO was removed): {what}"),
                 }
-            });
-            let from = match source.as_str() {
-                "" => "None readable".to_string(),
-                "ACPI thermal zone" => "The ACPI thermal zone: a motherboard reading that is often not the processor's".to_string(),
-                s => s.to_string(),
-            };
-            widgets::setting_row(ui, false, "Processor temperature from", &from, |_| {});
-        });
-    }
-
-    /// Reports how the installer ended, once it has.
-    fn install_result(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let Some(rx) = &self.installing else { return };
-        let outcome = match rx.try_recv() {
-            Ok(o) => o,
-            Err(TryRecvError::Empty) => {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-                return;
             }
-            Err(TryRecvError::Disconnected) => InstallOutcome::Failed("the installer thread stopped".into()),
+            SensorDriver::NotInstalled => "Not installed. Windows does not give the processor temperature; this signed, open-source \
+                                           driver reads it from the processor. Comes with Rigsight."
+                .to_string(),
+            SensorDriver::NeedsAdmin => format!("{installed}. Reading it needs administrator rights."),
+            SensorDriver::NotRunning(code) => format!("{installed}, but {} (error {code}).", crate::sampler::not_running(*code)),
+            SensorDriver::Unsupported(why) if sensor.version.is_some() => format!("{installed}, but it cannot read this processor. {why}"),
+            SensorDriver::Unsupported(why) => why.clone(),
         };
-        self.installing = None;
-        if matches!(outcome, InstallOutcome::Installed | InstallOutcome::RestartNeeded) {
-            crate::collect::cputemp::retry_soon();
-        }
-        match outcome {
-            InstallOutcome::Installed if crate::util::is_elevated() => {
-                cx.toast(Status::Ok, "Sensor driver installed. The processor temperature appears in a few seconds.")
+        widgets::setting_row(ui, true, "Sensor driver", &desc, |ui| {
+            if tick > 0 {
+                crate::sensor_setup::button(ui, &sensor.driver);
             }
-            InstallOutcome::Installed => cx.toast(Status::Ok, "Sensor driver installed. Run Rigsight as administrator to read the processor temperature."),
-            InstallOutcome::RestartNeeded => cx.toast(Status::Warn, "Sensor driver installed. Restart Windows to start it."),
-            InstallOutcome::Cancelled => cx.toast(Status::Info, "Sensor driver not installed: cancelled."),
-            InstallOutcome::Failed(e) => cx.toast(Status::Crit, format!("Sensor driver not installed: {e}")),
-        }
-    }
+        });
+        let from = match source.as_str() {
+            "" => "None readable".to_string(),
+            "ACPI thermal zone" => "The ACPI thermal zone: a motherboard reading that is often not the processor's".to_string(),
+            s => s.to_string(),
+        };
+        widgets::setting_row(ui, false, "Processor temperature from", &from, |_| {});
+    });
 }
 
 /// General and Appearance. Returns true when a setting changed.

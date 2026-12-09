@@ -6,7 +6,7 @@ pub mod appinsight;
 pub mod apps;
 pub mod bench;
 pub mod cleanup;
-pub mod cputemp;
+pub mod cpusensor;
 pub mod crashes;
 pub mod diskbench;
 pub mod drivers;

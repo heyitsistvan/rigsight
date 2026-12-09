@@ -7,6 +7,7 @@
 //! and stops on time — while another page is open.
 
 use super::{Cx, Page as PageTrait};
+use crate::collect::cpusensor::SensorDriver;
 use crate::collect::stress::{Config, Mode, Snapshot, Stress};
 use crate::inventory::Inventory;
 use crate::logic::throttle::{self, Reason, Sample};
@@ -513,6 +514,8 @@ struct Comp {
     below: Option<BelowDial>,
     note: Option<(Status, String)>,
     foot: Vec<Foot>,
+    /// The sensor driver's state, when a button under the empty temperature chart would make it readable.
+    action: Option<SensorDriver>,
 }
 
 fn has_data(d: &[f32]) -> bool {
@@ -543,7 +546,11 @@ fn comp_card(ui: &mut Ui, r: Rect, c: &Comp) {
     let half = ((charts.width() - 14.0) / 2.0).floor();
     let top = Rect::from_min_size(charts.min, vec2(charts.width(), top_h));
     let low_y = top.bottom() + 6.0;
-    chart_cell(ui, top, &c.charts[0], (c.key, 0));
+    let empty_box = chart_cell(ui, top, &c.charts[0], (c.key, 0));
+    if let (Some(b), Some(driver)) = (empty_box, &c.action) {
+        let r = Rect::from_center_size(pos2(b.center().x, b.bottom() + 23.0), vec2(260.0, 30.0));
+        child_ui(ui, r, (c.key, "action")).with_layout(Layout::top_down(Align::Center), |ui| crate::sensor_setup::button(ui, driver));
+    }
     chart_cell(ui, Rect::from_min_max(pos2(charts.left(), low_y), pos2(charts.left() + half, charts.bottom())), &c.charts[1], (c.key, 1));
     chart_cell(ui, Rect::from_min_max(pos2(charts.right() - half, low_y), charts.max), &c.charts[2], (c.key, 2));
 }
@@ -583,8 +590,9 @@ fn paint_dial(ui: &Ui, col: Rect, d: &Dial, below: Option<&BelowDial>, key: &str
     }
 }
 
-/// A chart with its header: the label and a short note at the left, the current value at the right.
-fn chart_cell(ui: &mut Ui, r: Rect, c: &ChartCell, key: (&str, usize)) {
+/// A chart with its header: the label and a short note at the left, the current value at the right. Returns the
+/// message box when the chart is empty.
+fn chart_cell(ui: &mut Ui, r: Rect, c: &ChartCell, key: (&str, usize)) -> Option<Rect> {
     let pal = p();
     let head_bottom = r.top() + 24.0;
     let vg = text(ui, &c.value, theme::bold(18.0), pal.text, r.width() * 0.5);
@@ -603,7 +611,7 @@ fn chart_cell(ui: &mut Ui, r: Rect, c: &ChartCell, key: (&str, usize)) {
     }
     let area = Rect::from_min_max(pos2(r.left(), r.top() + 30.0), r.max);
     match c.empty.as_deref().filter(|_| !has_data(&c.data)) {
-        Some(msg) => paint_empty_chart(ui, area, msg),
+        Some(msg) => return Some(paint_empty_chart(ui, area, msg)),
         None => {
             let mut cu = child_ui(ui, area, (key.0, "chart", key.1));
             widgets::chart(&mut cu, area.size(), &[Series { data: &c.data, color: pal.chart_line, fill: true }], &c.opts);
@@ -616,10 +624,12 @@ fn chart_cell(ui: &mut Ui, r: Rect, c: &ChartCell, key: (&str, usize)) {
             }
         }
     }
+    None
 }
 
-/// The chart's grid with a centred message: the honest state of a reading this PC does not give.
-fn paint_empty_chart(ui: &Ui, area: Rect, msg: &str) {
+/// The chart's grid with a centred message: the honest state of a reading this PC does not give. Returns the
+/// message's box.
+fn paint_empty_chart(ui: &Ui, area: Rect, msg: &str) -> Rect {
     let pal = p();
     let plot = area.shrink2(vec2(0.0, 6.0));
     for k in 0..=3 {
@@ -629,6 +639,7 @@ fn paint_empty_chart(ui: &Ui, area: Rect, msg: &str) {
     let r = Rect::from_center_size(plot.center(), g.size() + vec2(24.0, 14.0));
     ui.painter().rect(r, CornerRadius::same(6), pal.card, Stroke::new(1.0, pal.border), StrokeKind::Inside);
     ui.painter().galley(r.min + vec2(12.0, 7.0), g, pal.text_dim);
+    r
 }
 
 /// The processor temperature's row in the sensor table: the one the sampler reads `cpu_temp` from.
@@ -738,7 +749,7 @@ impl Page {
                 fmt: |v| format!("{v:.0}°"),
                 ..Default::default()
             },
-            empty: missing(live, live.cpu_temp_hint()),
+            empty: missing(live, crate::sensor_setup::short_hint(&live.cpu_sensor.driver).map(str::to_string).unwrap_or_else(|| live.cpu_temp_hint())),
             scale: None,
         };
         let load = ChartCell {
@@ -818,6 +829,8 @@ impl Page {
             below,
             note: verdict.throttled.then(|| (Status::Warn, verdict.detail.clone())),
             foot,
+            // before the first sample the driver state is only the default: no button yet
+            action: crate::sensor_setup::short_hint(&live.cpu_sensor.driver).filter(|_| live.tick > 0).map(|_| live.cpu_sensor.driver.clone()),
         }
     }
 
@@ -925,6 +938,7 @@ impl Page {
             below: Some(BelowDial::Line("monitored only", GPU_ONLY_MONITORED.into())),
             note: None,
             foot,
+            action: None,
         }
     }
 }
