@@ -20,6 +20,7 @@ mod icons;
 mod icons_data;
 mod inventory;
 mod logic;
+mod mark;
 mod pages;
 mod pdh;
 mod report;
@@ -91,29 +92,10 @@ fn dump(out: Option<String>) {
     }
 }
 
+/// The window and taskbar icon: the app mark, the same picture as the exe's icon (build.rs).
 fn app_icon() -> egui::IconData {
-    // a small segmented ring, drawn in code
-    let n = 64u32;
-    let mut rgba = vec![0u8; (n * n * 4) as usize];
-    let c = n as f32 / 2.0;
-    for y in 0..n {
-        for x in 0..n {
-            let dx = x as f32 + 0.5 - c;
-            let dy = y as f32 + 0.5 - c;
-            let r = (dx * dx + dy * dy).sqrt();
-            let a = dy.atan2(dx).to_degrees();
-            let a = (a + 360.0 - 135.0) % 360.0;
-            let i = ((y * n + x) * 4) as usize;
-            if (19.0..29.0).contains(&r) && a <= 270.0 && (a % 27.0) < 20.0 {
-                let t = a / 270.0;
-                let (cr, cg, cb) = if t < 0.6 { (59, 130, 246) } else if t < 0.8 { (245, 158, 11) } else { (239, 68, 68) };
-                rgba[i..i + 4].copy_from_slice(&[cr, cg, cb, 255]);
-            } else if r < 5.0 {
-                rgba[i..i + 4].copy_from_slice(&[230, 230, 235, 255]);
-            }
-        }
-    }
-    egui::IconData { rgba, width: n, height: n }
+    let n = 64;
+    egui::IconData { rgba: mark::icon_rgba(n), width: n, height: n }
 }
 
 /// The current call stack as offsets into the exe ("exe+0x1a2b3c"), which the build's .pdb turns into functions

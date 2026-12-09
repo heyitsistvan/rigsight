@@ -482,21 +482,22 @@ impl eframe::App for App {
     }
 }
 
-/// The app mark: a small segmented ring.
+/// The app mark (src/mark.rs) in the theme's colours: a segmented ring with a dot.
 pub fn logo(ui: &mut egui::Ui, size: f32) {
+    use crate::mark;
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     let c = rect.center();
     let pal = p();
     let colors = [pal.accent, Color32::from_rgb(0x81, 0x6c, 0xf3), pal.ok, pal.warn, pal.crit];
-    let n = 10;
-    for i in 0..n {
-        let a0 = std::f32::consts::PI * 0.75 + i as f32 * (std::f32::consts::PI * 1.5 / n as f32);
-        let a1 = a0 + std::f32::consts::PI * 1.5 / n as f32 * 0.7;
+    let share = mark::SWEEP / mark::SEGMENTS as f32;
+    for i in 0..mark::SEGMENTS {
+        let a0 = mark::START + i as f32 * share;
+        let a1 = a0 + share * mark::FILL;
         let pts: Vec<egui::Pos2> = (0..=4).map(|k| {
             let a = a0 + (a1 - a0) * k as f32 / 4.0;
-            c + vec2(a.cos(), a.sin()) * size * 0.4
+            c + vec2(a.cos(), a.sin()) * size * mark::RADIUS
         }).collect();
-        ui.painter().add(egui::epaint::PathShape::line(pts, egui::epaint::PathStroke::new(size * 0.13, colors[i * colors.len() / n])));
+        ui.painter().add(egui::epaint::PathShape::line(pts, egui::epaint::PathStroke::new(size * mark::WIDTH, mark::segment_color(i, &colors))));
     }
-    ui.painter().circle_filled(c, size * 0.08, pal.text);
+    ui.painter().circle_filled(c, size * mark::DOT, pal.text);
 }
