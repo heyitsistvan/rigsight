@@ -465,13 +465,16 @@ impl Page {
         if escape {
             self.drag = None;
         }
+        let mut dropped = None;
         if let Some(d) = &mut self.drag {
             if let Some(pos) = pointer {
                 d.follow(&geo, pos);
             }
             if !down {
-                // saved when the button is let go, not on every step
-                *action = Some(Action::Commit(std::mem::take(&mut d.preview)));
+                // saved when the button is let go, not on every step; `shown` is still the layout from before the drag
+                let items = std::mem::take(&mut d.preview);
+                dropped = Some(items.clone());
+                *action = Some(Action::Commit(items));
                 self.drag = None;
             }
         }
@@ -479,7 +482,7 @@ impl Page {
             autoscroll(ui);
         }
 
-        let items = self.drag.as_ref().map(|d| d.preview.clone()).unwrap_or_else(|| shown.to_vec());
+        let items = dropped.or_else(|| self.drag.as_ref().map(|d| d.preview.clone())).unwrap_or_else(|| shown.to_vec());
         let moving = self.drag.as_ref().filter(|d| d.kind == DragKind::Move).map(|d| d.card);
         // while a card is dragged there is room below the last row to drop it there
         let rows = items.iter().map(Item::bottom).max().unwrap_or(0) + if self.drag.is_some() { 8 } else { 0 };
@@ -611,7 +614,8 @@ fn handles(ui: &mut Ui, rect: Rect, card: Card, arrange: bool, idle: bool, actio
         }
     }
     let x = Rect::from_min_size(pos2(rect.right() - 38.0, rect.top() + 10.0), vec2(28.0, 28.0));
-    let r = ui.interact(x, Id::unique(("dashboard_remove", card.id())), Sense::click());
+    // also a drag, or pressing it would pick up the card under it
+    let r = ui.interact(x, Id::unique(("dashboard_remove", card.id())), Sense::click_and_drag());
     ui.painter().rect(x, 6.0, if r.hovered() { pal.selection } else { pal.card_alt }, Stroke::new(1.0, pal.border), StrokeKind::Inside);
     crate::icons::paint(ui, Rect::from_center_size(x.center(), vec2(14.0, 14.0)), "dismiss", if r.hovered() { pal.crit } else { pal.text });
     if r.on_hover_text("Remove this card (Add a card brings it back)").clicked() {
@@ -1898,7 +1902,9 @@ mod tests {
             l = arrange(&l, card, change);
             assert_eq!(l.len(), 7);
             assert!(no_overlaps(&l), "{change:?} {l:?}");
-            assert_eq!(normalize(l.clone()).len(), 7);
+            // saved and shown again, it is the layout seen while dragging
+            let saved = normalize(l.clone());
+            assert!(saved.len() == 7 && saved.iter().all(|i| l.contains(i)), "{change:?} {l:?} {saved:?}");
         }
     }
 
@@ -1995,7 +2001,7 @@ mod tests {
         t.at(x + 20.0);
         assert_eq!(t.at(x + 30.0), (Some(GAUGE + 30.0), 100.0 + own + 30.0 + DIVIDER));
         assert!(t.widths.is_empty());
-        t.button(x + 30.0, false);
+        assert_eq!(t.button(x + 30.0, false), (Some(GAUGE + 30.0), 100.0 + own + 30.0 + DIVIDER), "no jump when let go");
         assert_eq!(t.widths.get("cpu"), Some(&(own + 30.0)));
         assert_eq!(t.pass(vec![]), (Some(GAUGE + 30.0), 100.0 + own + 30.0 + DIVIDER));
 
@@ -2036,6 +2042,93 @@ mod tests {
         }
         assert!(t.widths.is_empty());
         assert_eq!(t.pass(vec![]).0, Some(GAUGE));
+    }
+
+    /// The dashboard in Customize, drawn and clicked as in the app (without a window, and without readings).
+    struct Customizing {
+        ctx: egui::Context,
+        page: Page,
+        settings: crate::settings::Settings,
+        live: crate::sampler::Shared,
+        time: f64,
+    }
+
+    impl Customizing {
+        fn new() -> Customizing {
+            let ctx = egui::Context::default();
+            crate::theme::install_fonts(&ctx);
+            let page = Page { editing: true, ..Default::default() };
+            let mut c = Customizing { ctx, page, settings: Default::default(), live: Default::default(), time: 0.0 };
+            c.pass(vec![]);
+            c
+        }
+
+        /// One pass with `events`; returns whether the settings were to be saved.
+        fn pass(&mut self, events: Vec<egui::Event>) -> bool {
+            self.time += 0.05;
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 1600.0));
+            let input = egui::RawInput { events, time: Some(self.time), screen_rect: Some(screen), ..Default::default() };
+            let (mut smart, mut nav, mut toasts, mut save) = (Default::default(), None, Vec::new(), false);
+            let overlay = crate::overlay::Overlay::default();
+            let (page, settings, live) = (&mut self.page, &mut self.settings, &self.live);
+            let mut out = self.ctx.run_ui(input, |ui| {
+                let cx = &mut Cx { live, inv: None, smart: &mut smart, settings, nav: &mut nav, toasts: &mut toasts, settings_changed: &mut save, overlay: &overlay };
+                page.ui(ui, cx);
+            });
+            out.textures_delta.clear(); // no renderer here to hand the font texture to
+            save
+        }
+
+        fn at(&mut self, pos: Pos2) -> bool {
+            self.pass(vec![egui::Event::PointerMoved(pos)])
+        }
+
+        fn button(&mut self, pos: Pos2, pressed: bool) -> bool {
+            self.pass(vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }])
+        }
+
+        /// Where a card's handle was drawn in the last pass: "dashboard_move", "dashboard_resize" or "dashboard_remove".
+        fn handle(&self, name: &str, card: Card) -> Rect {
+            self.ctx.read_response(Id::unique((name, card.id()))).unwrap().rect
+        }
+    }
+
+    #[test]
+    fn a_card_is_removed_with_its_button() {
+        let mut c = Customizing::new();
+        let x = c.handle("dashboard_remove", Card::Gpu).center();
+        c.at(x);
+        c.button(x, true);
+        c.pass(vec![]); // the button is held for a few passes
+        c.pass(vec![]);
+        assert!(c.button(x, false), "saved");
+        let cards = c.settings.dashboard.cards.clone().expect("a layout of one's own");
+        assert!(!cards.iter().any(|k| k.id == "gpu"));
+        assert_eq!(cards.len(), Card::DEFAULT.len() - 2, "only that card (and no battery here)");
+    }
+
+    #[test]
+    fn a_resized_or_moved_card_stays_where_it_was_let_go() {
+        for (name, by) in [("dashboard_resize", vec2(-330.0, 80.0)), ("dashboard_move", vec2(690.0, 0.0))] {
+            let mut c = Customizing::new();
+            let before = c.handle("dashboard_move", Card::Cpu);
+            // the title row for a move
+            let from = if name == "dashboard_move" { before.left_top() + vec2(200.0, 20.0) } else { c.handle(name, Card::Cpu).center() };
+            c.at(from);
+            c.button(from, true);
+            c.at(from + by / 2.0);
+            c.at(from + by);
+            let held = c.page.drag.as_ref().map(|d| find(&d.preview, Card::Cpu)).expect("a drag");
+            assert!(c.button(from + by, false), "saved");
+            // in the very pass the button is let go, and in the next ones, the card is drawn at its new place
+            let dropped = c.handle("dashboard_move", Card::Cpu);
+            assert_ne!(dropped, before, "{name}");
+            for _ in 0..3 {
+                assert!(!c.pass(vec![]));
+                assert_eq!(c.handle("dashboard_move", Card::Cpu), dropped, "{name}");
+            }
+            assert_eq!(find(&saved_items(&c.settings.dashboard, &|k| k != Card::Battery), Card::Cpu), held);
+        }
     }
 
     #[test]
