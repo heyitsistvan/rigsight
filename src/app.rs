@@ -114,6 +114,44 @@ pub struct App {
     applied_look: Option<(bool, Color32)>,
     /// Text in the sidebar's search box.
     nav_filter: String,
+    /// Settings › Appearance › Zoom; None when a screenshot's `--ppp` sets the zoom.
+    zoom: Option<ZoomSync>,
+}
+
+/// Keeps egui's zoom and the zoom setting in step. A change made in Settings is given to egui; one made with Ctrl +,
+/// Ctrl − or Ctrl 0 (egui's own shortcuts) is kept in range and handed back to be saved. egui applies a zoom at the
+/// start of the pass after the one that asked for it.
+pub struct ZoomSync {
+    /// The zoom last given to egui, or taken from it.
+    applied: f32,
+}
+
+impl ZoomSync {
+    pub fn start(ctx: &egui::Context, zoom: f32) -> Self {
+        ctx.set_zoom_factor(zoom);
+        Self { applied: zoom }
+    }
+
+    /// Call once in each pass, not from `App::logic`, which also runs without a pass (window minimized): there a zoom
+    /// asked for is not applied yet and would look like one a shortcut set. Returns true when a shortcut changed
+    /// `zoom`, which then needs saving.
+    pub fn sync(&mut self, ctx: &egui::Context, zoom: &mut f32) -> bool {
+        let now = ctx.zoom_factor();
+        if (now - self.applied).abs() > 1e-3 {
+            let z = crate::settings::clamp_zoom(now);
+            if z != now {
+                ctx.set_zoom_factor(z);
+            }
+            self.applied = z;
+            *zoom = z;
+            return true;
+        }
+        if (*zoom - self.applied).abs() > 1e-3 {
+            ctx.set_zoom_factor(*zoom);
+            self.applied = *zoom;
+        }
+        false
+    }
 }
 
 /// (dark, accent) for the settings: "System" follows the system's app theme (as egui reports it, else the registry).
@@ -142,6 +180,8 @@ impl App {
         let live = crate::sampler::start(cc.egui_ctx.clone());
         let mut inv = Loadable::default();
         inv.ensure(&cc.egui_ctx, || Ok(crate::inventory::collect()));
+        // a screenshot's `--ppp` sets the zoom itself
+        let zoom = (!screenshot.as_ref().is_some_and(|s| s.ppp.is_some())).then(|| ZoomSync::start(&cc.egui_ctx, settings.zoom));
         Self {
             page: start_page,
             pages: Pages::default(),
@@ -157,6 +197,7 @@ impl App {
             caption: crate::caption::Caption::new(cc),
             applied_look: Some(look),
             nav_filter: String::new(),
+            zoom,
         }
     }
 
@@ -444,6 +485,12 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let pal = p();
         let ctx = ui.ctx().clone();
+        // here and not in `logic`: see ZoomSync::sync
+        if let Some(z) = &mut self.zoom
+            && z.sync(&ctx, &mut self.settings.zoom)
+        {
+            self.settings.save();
+        }
         egui::Panel::left("sidebar")
             .resizable(false)
             .exact_size(if self.settings.sidebar_compact { 66.0 } else { 232.0 })
@@ -514,4 +561,50 @@ pub fn logo(ui: &mut egui::Ui, size: f32) {
         ui.painter().add(egui::epaint::PathShape::line(pts, egui::epaint::PathStroke::new(size * mark::WIDTH, mark::segment_color(i, &colors))));
     }
     ui.painter().circle_filled(c, size * mark::DOT, pal.text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ZoomSync;
+
+    /// One pass of egui with `events`, syncing the zoom in it as the app does; returns whether it was to be saved.
+    fn pass(ctx: &egui::Context, z: &mut ZoomSync, zoom: &mut f32, events: Vec<egui::Event>) -> bool {
+        let mut save = false;
+        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| save = z.sync(ui.ctx(), zoom));
+        out.textures_delta.clear(); // no renderer here to hand the font texture to
+        save
+    }
+
+    fn ctrl_minus() -> Vec<egui::Event> {
+        let key = egui::Event::Key { key: egui::Key::Minus, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        vec![key]
+    }
+
+    #[test]
+    fn the_zoom_follows_the_setting_and_ctrl_minus_and_is_saved_only_when_a_shortcut_changed_it() {
+        let ctx = egui::Context::default();
+        let mut zoom = 0.7;
+        let mut z = ZoomSync::start(&ctx, zoom);
+        // the saved zoom is applied in the first pass and nothing is saved
+        assert!(!pass(&ctx, &mut z, &mut zoom, vec![]));
+        assert!((ctx.zoom_factor() - 0.7).abs() < 1e-6);
+        // Ctrl − takes effect in the pass after; that pass hands the new zoom back to be saved
+        assert!(!pass(&ctx, &mut z, &mut zoom, ctrl_minus()));
+        assert!(pass(&ctx, &mut z, &mut zoom, vec![]));
+        assert!((zoom - 0.6).abs() < 1e-6);
+        // below the range it is brought back to the smallest zoom offered
+        for _ in 0..3 {
+            pass(&ctx, &mut z, &mut zoom, ctrl_minus());
+            pass(&ctx, &mut z, &mut zoom, vec![]);
+        }
+        pass(&ctx, &mut z, &mut zoom, vec![]);
+        assert_eq!(zoom, crate::settings::ZOOM_MIN);
+        assert!((ctx.zoom_factor() - crate::settings::ZOOM_MIN).abs() < 1e-6);
+        // a change in Settings is given to egui, and not saved again
+        zoom = 1.2;
+        assert!(!pass(&ctx, &mut z, &mut zoom, vec![]));
+        assert!(!pass(&ctx, &mut z, &mut zoom, vec![]));
+        assert!((ctx.zoom_factor() - 1.2).abs() < 1e-6);
+        assert_eq!(zoom, 1.2);
+    }
 }

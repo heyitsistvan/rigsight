@@ -5,10 +5,10 @@
 
 use super::{Cx, Page as PageTrait};
 use crate::collect::cpusensor::SensorDriver;
-use crate::settings::{Accent, ThemeChoice, fmt_temp};
+use crate::settings::{Accent, ThemeChoice, ZOOM_MAX, ZOOM_MIN, fmt_temp, step_zoom};
 use crate::theme::{mix, p};
 use crate::widgets::{self, Status};
-use egui::{Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Color32, CornerRadius, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 
 #[derive(Default)]
 pub struct Page {}
@@ -112,7 +112,7 @@ fn left_column(ui: &mut Ui, cx: &mut Cx) -> bool {
     });
     ui.add_space(10.0);
     widgets::card(ui, |ui| {
-        widgets::card_header_sub(ui, "weather_moon", "Appearance", "Theme, colour and sidebar");
+        widgets::card_header_sub(ui, "weather_moon", "Appearance", "Theme, colour, size and sidebar");
         widgets::setting_row(ui, true, "Theme", "", |ui| {
             // right-to-left: the last option is drawn first
             for (choice, label) in [(ThemeChoice::System, "System"), (ThemeChoice::Dark, "Dark"), (ThemeChoice::Light, "Light")] {
@@ -129,6 +129,23 @@ fn left_column(ui: &mut Ui, cx: &mut Cx) -> bool {
                     changed = true;
                 }
             }
+        });
+        let system = ui.ctx().native_pixels_per_point().map(|n| format!(" ({:.0} % on this display)", n * 100.0)).unwrap_or_default();
+        let desc = format!("Text and controls. 100 % is as Windows scales them{system}. Ctrl + and Ctrl − change it too; Ctrl 0 resets it.");
+        widgets::setting_row(ui, false, "Zoom", &desc, |ui| {
+            // right-to-left: the last control is drawn first
+            let z = cx.settings.zoom;
+            let mut set = |ui: &mut Ui, enabled: bool, text: &str, hover: &str, to: f32| {
+                if ui.add_enabled_ui(enabled, |ui| widgets::button(ui, text)).inner.on_hover_text(hover).clicked() {
+                    cx.settings.zoom = to;
+                    changed = true;
+                }
+            };
+            set(ui, z < ZOOM_MAX - 1e-3, " + ", "Larger", step_zoom(z, true));
+            ui.add_sized(vec2(46.0, 28.0), egui::Label::new(RichText::new(format!("{:.0} %", z * 100.0)).color(p().text)));
+            set(ui, z > ZOOM_MIN + 1e-3, " − ", "Smaller", step_zoom(z, false));
+            ui.add_space(6.0);
+            set(ui, (z - 1.0).abs() > 1e-3, "Reset", "Back to 100 %", 1.0);
         });
         widgets::setting_row(ui, false, "Icons-only sidebar", "Narrow sidebar without page names; the ≡ button at its top does the same", |ui| {
             changed |= widgets::toggle(ui, &mut cx.settings.sidebar_compact).changed();
