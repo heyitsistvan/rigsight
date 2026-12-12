@@ -65,6 +65,9 @@ impl Accent {
 pub struct DashboardLayout {
     /// None = the default layout; an empty list = every card removed.
     pub cards: Option<Vec<DashCard>>,
+    /// The width of the gauges' column, by card, where it was dragged; 0 = the gauges are hidden. A card not in it gives
+    /// its gauges the width that fits them.
+    pub gauges: std::collections::BTreeMap<String, f32>,
 }
 
 /// A card's place and size in grid cells (columns across, rows down). A card without a size (0) is placed where it

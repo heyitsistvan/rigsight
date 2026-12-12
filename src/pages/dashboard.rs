@@ -2,7 +2,8 @@
 // Part of Rigsight, an unofficial Rust re-implementation of SMD Win © Paul Chirilă.
 //! Dashboard: cards on a 12-column grid, each with its current values, a short history and a status. Which cards show,
 //! where and how big are the user's (Customize: drag a card to move it, drag its corner to resize it, add and remove
-//! cards), kept in the settings. Every card lays itself out in the room it is given.
+//! cards), kept in the settings, as is the width of a card's gauges (drag the divider beside them). Every card lays itself
+//! out in the room it is given.
 
 use super::{Cx, Page as PageTrait, PageId};
 use crate::logic::smart::Level;
@@ -26,9 +27,12 @@ const STACK_BELOW: f32 = 900.0;
 const PAD: f32 = 16.0;
 const HEADER_H: f32 = 34.0;
 const FOOTER_H: f32 = 48.0;
+/// The largest a gauge is made by itself; dragging the divider beside it makes it larger where there is room.
 const GAUGE: f32 = 150.0;
-/// The gauges of a card that shows load and temperature one above the other.
-const SMALL_GAUGE: f32 = 96.0;
+/// The room at each side of the gauges, the divider between them and the chart, and the least width left to the chart.
+const GAUGE_SIDE: f32 = 4.0;
+const DIVIDER: f32 = 12.0;
+const CHART_MIN_W: f32 = 190.0;
 const WINDOW: usize = 300; // 5 minutes of history on the dashboard charts
 
 #[derive(Default)]
@@ -405,6 +409,7 @@ impl PageTrait for Page {
     fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let shared = cx.live.clone();
         let live = shared.read();
+        let before = cx.settings.dashboard.clone();
         let battery = live.battery.present;
         // the battery card only exists on a computer with one; a saved one keeps its place for when there is
         let present = move |c: Card| c != Card::Battery || battery;
@@ -416,7 +421,7 @@ impl PageTrait for Page {
         let stacked = ui.available_width() < STACK_BELOW;
         let mut action = None;
         if self.editing {
-            edit_bar(ui, &shown, cx.settings.dashboard.cards.is_none(), stacked, &present, &mut action);
+            edit_bar(ui, &shown, cx.settings.dashboard == DashboardLayout::default(), stacked, &present, &mut action);
             ui.add_space(GAP);
         }
         if shown.is_empty() {
@@ -434,14 +439,15 @@ impl PageTrait for Page {
             self.grid(ui, cx, &live, &shown, &mut action);
         }
 
-        let before = cx.settings.dashboard.clone();
         match action {
             None => {}
             Some(Action::Done) => self.editing = false,
-            Some(Action::Reset) => cx.settings.dashboard.cards = None,
+            Some(Action::Reset) => cx.settings.dashboard = DashboardLayout::default(),
             Some(Action::Add(c)) => store(&mut cx.settings.dashboard, &saved, add(&shown, c), &present),
             Some(Action::Remove(c)) => {
-                store(&mut cx.settings.dashboard, &saved, shown.iter().copied().filter(|i| i.card != c).collect(), &present)
+                store(&mut cx.settings.dashboard, &saved, shown.iter().copied().filter(|i| i.card != c).collect(), &present);
+                // added again, it comes as a new card
+                cx.settings.dashboard.gauges.remove(c.id());
             }
             Some(Action::Commit(items)) => store(&mut cx.settings.dashboard, &saved, items, &present),
         }
@@ -697,29 +703,141 @@ fn region<R>(ui: &mut Ui, r: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
     add(&mut c)
 }
 
-/// The gauge's size in a body of this height (with `below` pixels kept under it), or None when the body is too narrow
-/// or too low for one.
-fn gauge_size(body: Rect, below: f32) -> Option<f32> {
-    let size = (body.height() - 8.0 - below).min(GAUGE);
-    (body.width() >= 380.0 && size >= 90.0).then_some(size)
+/// A card's body, clipped to it but for the card's margin at its left: the divider is there while the gauges are hidden.
+fn body_region(ui: &mut Ui, r: Rect, add: impl FnOnce(&mut Ui)) {
+    let mut c = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::top_down(Align::Min)));
+    c.set_clip_rect(Rect::from_min_max(pos2(r.left() - PAD, r.top()), r.max).intersect(ui.clip_rect()));
+    add(&mut c);
+}
+
+/// The sizes the gauges beside a chart can have in a body: by themselves, and the smallest and largest they can be made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GaugeFit {
+    auto: f32,
+    min: f32,
+    max: f32,
+}
+
+impl GaugeFit {
+    /// One gauge, with `below` pixels kept under it. None when the body is too narrow or too low for one.
+    fn one(body: Rect, below: f32) -> Option<GaugeFit> {
+        GaugeFit::new(body.width(), body.height() - 8.0 - below, 90.0)
+    }
+
+    /// A gauge in each row of this height.
+    fn rows(body: Rect, row_h: f32) -> Option<GaugeFit> {
+        GaugeFit::new(body.width(), row_h, METRIC_MIN_H)
+    }
+
+    fn new(width: f32, height: f32, min: f32) -> Option<GaugeFit> {
+        let max = height.min(width - CHART_MIN_W - DIVIDER - 2.0 * GAUGE_SIDE);
+        (width >= 380.0 && max >= min).then_some(GaugeFit { auto: max.min(GAUGE), min, max })
+    }
+
+    /// The gauges' size in a column of this width (None = their own size); None when it is too narrow for them: hidden.
+    fn size(&self, column: Option<f32>) -> Option<f32> {
+        let size = column.map_or(self.auto, |w| (w - 2.0 * GAUGE_SIDE).min(self.max));
+        (size >= self.min).then_some(size)
+    }
+}
+
+/// The width of each card's gauge column where it was dragged (see `DashboardLayout::gauges`).
+type GaugeWidths = std::collections::BTreeMap<String, f32>;
+
+/// Lays out `body` as the gauges' column and the chart beside it. `gauges` gets the column and the size of a gauge in it,
+/// and is not called while they are hidden. The divider between the two is dragged to make the gauges larger or smaller;
+/// made too small for them, the column goes and the chart takes the whole width. A double click gives the gauges their
+/// own size again. The width is saved when the button is let go; Escape leaves it as it was.
+fn gauges_and_chart(
+    ui: &mut Ui,
+    card: Card,
+    fit: Option<GaugeFit>,
+    widths: &mut GaugeWidths,
+    gauges: impl FnOnce(&mut Ui, Rect, f32),
+    chart: impl FnOnce(&mut Ui, Rect),
+) {
+    let r = ui.max_rect();
+    let Some(fit) = fit else { return chart(ui, r) };
+    let id = Id::unique(("dashboard_gauges", card.id()));
+    // where the column ends; hidden, the divider stands in the card's margin
+    let end = |size: Option<f32>| size.map_or(-DIVIDER, |s| s + 2.0 * GAUGE_SIDE);
+
+    let mut size = fit.size(widths.get(card.id()).copied());
+    let mut edge = end(size);
+    let (started, dragged, stopped) = (ui.ctx().drag_started_id(), ui.ctx().dragged_id(), ui.ctx().drag_stopped_id());
+    let (press, pointer, down) = ui.input(|i| (i.pointer.press_origin(), i.pointer.latest_pos(), i.pointer.primary_down()));
+    if let (true, Some(press)) = (started == Some(id), press) {
+        // the edge's distance from the pointer, kept while dragging
+        ui.data_mut(|d| d.insert_temp(id, edge - press.x));
+    }
+    // a drag that stops with the button still down was given up with Escape
+    let let_go = stopped == Some(id) && !down;
+    if (dragged == Some(id) || let_go)
+        && let (Some(offset), Some(pointer)) = (ui.data(|d| d.get_temp::<f32>(id)), pointer)
+    {
+        edge = (pointer.x + offset).clamp(-DIVIDER, end(Some(fit.max)));
+        size = fit.size(Some(edge));
+        if let_go {
+            let was = end(fit.size(widths.get(card.id()).copied()));
+            edge = end(size);
+            // held without moving it, the gauges keep fitting the card by themselves
+            if (edge - was).abs() >= 1.0 {
+                widths.insert(card.id().to_owned(), if size.is_some() { edge.round() } else { 0.0 });
+            }
+        }
+    }
+
+    match size {
+        Some(size) => {
+            gauges(ui, Rect::from_min_size(r.min, vec2(end(Some(size)), r.height())), size);
+            chart(ui, Rect::from_min_max(pos2(r.left() + end(Some(size)) + DIVIDER, r.top()), r.max));
+        }
+        None => chart(ui, r),
+    }
+
+    if !ui.is_enabled() {
+        return; // customizing: the whole card is a handle then
+    }
+    let pal = p();
+    let bar = Rect::from_min_size(pos2(r.left() + edge, r.top()), vec2(DIVIDER, r.height()));
+    // half way between what is seen of the gauges and the chart; hidden, in the middle of the margin
+    let x = bar.left() + 3.0;
+    let resp = ui.interact(bar, id, Sense::click_and_drag());
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        ui.painter().vline(x, bar.y_range(), Stroke::new(2.0, pal.accent));
+    } else {
+        let grip = Rect::from_center_size(pos2(x, bar.center().y), vec2(3.0, 28.0));
+        ui.painter().rect_filled(grip, 1.5, pal.border);
+    }
+    if resp.double_clicked() {
+        widths.remove(card.id());
+    }
+    resp.on_hover_text(if size.is_some() {
+        "Drag to resize the gauges, or to the left until they are hidden. Double-click for their own size."
+    } else {
+        "The gauges are hidden: drag to the right or double-click to show them."
+    });
 }
 
 /// Gauge on the left (when there is room for one), the chart area on the right.
-fn card_body(ui: &mut Ui, below: f32, gauge: impl FnOnce(&mut Ui, f32), right: impl FnOnce(&mut Ui)) {
-    let r = ui.max_rect();
-    match gauge_size(r, below) {
-        Some(size) => {
-            let col = Rect::from_min_size(r.min, vec2(size + 30.0, r.height()));
+fn card_body(ui: &mut Ui, card: Card, widths: &mut GaugeWidths, below: f32, gauge: impl FnOnce(&mut Ui, f32), right: impl FnOnce(&mut Ui)) {
+    let fit = GaugeFit::one(ui.max_rect(), below);
+    gauges_and_chart(
+        ui,
+        card,
+        fit,
+        widths,
+        |ui, col, size| {
             region(ui, col, |ui| {
                 ui.with_layout(Layout::top_down(Align::Center), |ui| {
                     ui.add_space(8.0);
                     gauge(ui, size);
                 });
-            });
-            region(ui, Rect::from_min_max(pos2(col.right() + 10.0, r.top()), r.max), right);
-        }
-        None => region(ui, r, right),
-    }
+            })
+        },
+        |ui, r| region(ui, r, right),
+    );
 }
 
 /// A chart's label, a dim extra (shortened when the card is narrow) and the current value at the right.
@@ -774,35 +892,32 @@ fn for_two_metrics(s: Shell) -> Shell {
 }
 
 /// Two measures one above the other; only the first when the body is too low for two.
-fn two_metrics(ui: &mut Ui, a: &Metric, b: &Metric) {
-    let r = ui.max_rect();
-    // the gauge column as wide as a single gauge's in a card of this height, so the charts line up across cards
-    let col = gauge_size(r, 0.0).map(|g| g + 30.0);
-    let gap = METRIC_GAP;
-    let row_h = (r.height() - gap) / 2.0;
-    if row_h < METRIC_MIN_H {
-        region(ui, r, |ui| metric_row(ui, a, col));
-        return;
-    }
-    region(ui, Rect::from_min_size(r.min, vec2(r.width(), row_h)), |ui| metric_row(ui, a, col));
-    region(ui, Rect::from_min_max(pos2(r.left(), r.bottom() - row_h), r.max), |ui| metric_row(ui, b, col));
-}
-
-fn metric_row(ui: &mut Ui, m: &Metric, col: Option<f32>) {
-    let r = ui.max_rect();
-    let chart_area = match col {
-        Some(w) => {
-            let size = r.height().min(SMALL_GAUGE);
-            let g = Rect::from_min_size(pos2(r.left() + (w - size) / 2.0, r.top() + (r.height() - size) / 2.0), vec2(size, size));
-            region(ui, g, |ui| widgets::ring_gauge(ui, size, m.frac, &m.gauge_value, m.unit, m.caption, m.warn_from));
-            Rect::from_min_max(pos2(r.left() + w + 10.0, r.top()), r.max)
-        }
-        None => r,
-    };
-    region(ui, chart_area, |ui| {
-        chart_title(ui, m.title, &m.extra, &m.value);
-        fill_chart(ui, 0.0, &[line(&m.data)], &m.opts);
-    });
+fn two_metrics(ui: &mut Ui, card: Card, widths: &mut GaugeWidths, a: &Metric, b: &Metric) {
+    let body = ui.max_rect();
+    let half = (body.height() - METRIC_GAP) / 2.0;
+    let (row_h, shown) = if half < METRIC_MIN_H { (body.height(), vec![a]) } else { (half, vec![a, b]) };
+    // a measure's part of the column `r`
+    let row = |r: Rect, i: usize| Rect::from_min_size(pos2(r.left(), r.top() + i as f32 * (row_h + METRIC_GAP)), vec2(r.width(), row_h));
+    gauges_and_chart(
+        ui,
+        card,
+        GaugeFit::rows(body, row_h),
+        widths,
+        |ui, col, size| {
+            for (i, m) in shown.iter().enumerate() {
+                let g = Rect::from_center_size(row(col, i).center(), vec2(size, size));
+                region(ui, g, |ui| widgets::ring_gauge(ui, size, m.frac, &m.gauge_value, m.unit, m.caption, m.warn_from));
+            }
+        },
+        |ui, r| {
+            for (i, m) in shown.iter().enumerate() {
+                region(ui, row(r, i), |ui| {
+                    chart_title(ui, m.title, &m.extra, &m.value);
+                    fill_chart(ui, 0.0, &[line(&m.data)], &m.opts);
+                });
+            }
+        },
+    );
 }
 
 fn load_metric(now: Option<f32>, history: Vec<f32>) -> Metric<'static> {
@@ -899,15 +1014,17 @@ fn cpu_card(ui: &mut Ui, cx: &mut Cx, live: &Live) {
             *cx.nav = Some(PageId::TempStress);
         }
     });
-    region(ui, s.body, |ui| {
+    body_region(ui, s.body, |ui| {
         if split {
             let load = load_metric(Some(live.cpu_util), h.cpu_util.last_n(WINDOW));
             let temp = temp_metric(live.cpu_temp, &temps, cx.settings.cpu_temp_warn, cx.settings.cpu_temp_crit, &live.cpu_temp_source);
-            two_metrics(ui, &load, &temp);
+            two_metrics(ui, Card::Cpu, &mut cx.settings.dashboard.gauges, &load, &temp);
             return;
         }
         card_body(
             ui,
+            Card::Cpu,
+            &mut cx.settings.dashboard.gauges,
             0.0,
             |ui, size| {
                 widgets::ring_gauge(ui, size, Some(live.cpu_util / 100.0), &format!("{:.0}", live.cpu_util), "%", "load", 0.85);
@@ -982,14 +1099,16 @@ fn gpu_card(ui: &mut Ui, cx: &mut Cx, live: &Live) {
             *cx.nav = Some(PageId::TempStress);
         }
     });
-    region(ui, s.body, |ui| {
+    body_region(ui, s.body, |ui| {
         if split {
             // the same levels as the card's status
-            two_metrics(ui, &load_metric(g.load, h.gpu_load.last_n(WINDOW)), &temp_metric(g.temp, &temps, 82.0, 90.0, ""));
+            two_metrics(ui, Card::Gpu, &mut cx.settings.dashboard.gauges, &load_metric(g.load, h.gpu_load.last_n(WINDOW)), &temp_metric(g.temp, &temps, 82.0, 90.0, ""));
             return;
         }
         card_body(
             ui,
+            Card::Gpu,
+            &mut cx.settings.dashboard.gauges,
             0.0,
             |ui, size| {
                 widgets::ring_gauge(ui, size, g.load.map(|l| l / 100.0), &dash(g.load, |l| format!("{l:.0}")), "%", "load", 0.85);
@@ -1043,9 +1162,11 @@ fn ram_card(ui: &mut Ui, cx: &mut Cx, live: &Live) {
             *cx.nav = Some(PageId::Ram);
         }
     });
-    region(ui, s.body, |ui| {
+    body_region(ui, s.body, |ui| {
         card_body(
             ui,
+            Card::Ram,
+            &mut cx.settings.dashboard.gauges,
             0.0,
             |ui, size| {
                 widgets::ring_gauge(ui, size, Some(pct / 100.0), &format!("{pct:.0}"), "%", "in use", 0.85);
@@ -1118,9 +1239,11 @@ fn storage_card(ui: &mut Ui, cx: &mut Cx, live: &Live) {
             *cx.nav = Some(PageId::Storage);
         }
     });
-    region(ui, s.body, |ui| {
+    body_region(ui, s.body, |ui| {
         card_body(
             ui,
+            Card::Storage,
+            &mut cx.settings.dashboard.gauges,
             24.0,
             |ui, size| {
                 let a = live.disk_active.unwrap_or(0.0);
@@ -1177,9 +1300,11 @@ fn network_card(ui: &mut Ui, cx: &mut Cx, live: &Live) {
             *cx.nav = Some(PageId::Network);
         }
     });
-    region(ui, s.body, |ui| {
+    body_region(ui, s.body, |ui| {
         card_body(
             ui,
+            Card::Net,
+            &mut cx.settings.dashboard.gauges,
             0.0,
             |ui, size| {
                 let mbps = live.net_rx_bps / 1_048_576.0;
@@ -1247,9 +1372,11 @@ fn battery_card(ui: &mut Ui, cx: &mut Cx, live: &Live) {
             *cx.nav = Some(PageId::Power);
         }
     });
-    region(ui, s.body, |ui| {
+    body_region(ui, s.body, |ui| {
         card_body(
             ui,
+            Card::Battery,
+            &mut cx.settings.dashboard.gauges,
             0.0,
             |ui, size| {
                 let pc = b.percent.map(|v| v as f32 / 100.0);
@@ -1513,9 +1640,11 @@ fn disk_activity_card(ui: &mut Ui, cx: &mut Cx, live: &Live) {
             *cx.nav = Some(PageId::Storage);
         }
     });
-    region(ui, s.body, |ui| {
+    body_region(ui, s.body, |ui| {
         card_body(
             ui,
+            Card::DiskActivity,
+            &mut cx.settings.dashboard.gauges,
             0.0,
             |ui, size| {
                 let a = live.disk_active.unwrap_or(0.0);
@@ -1695,7 +1824,7 @@ mod tests {
         assert!(items.iter().all(|i| (i.w, i.h) == i.card.size()));
         assert!(no_overlaps(&items));
         // an empty list is every card removed, not the default
-        let none = DashboardLayout { cards: Some(Vec::new()) };
+        let none = DashboardLayout { cards: Some(Vec::new()), ..Default::default() };
         assert!(saved_items(&none, &|_| true).is_empty());
     }
 
@@ -1793,6 +1922,134 @@ mod tests {
                 assert!((s.body.height() - METRIC_GAP) / 2.0 >= METRIC_MIN_H, "{} at {rows} rows", card.id());
             }
         }
+    }
+
+    #[test]
+    fn the_gauge_column_fits_its_gauges_and_hides_when_made_too_small() {
+        let body = |w: f32, h: f32| Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h));
+        // by themselves the gauges fill the height they have, up to their usual size
+        let low = GaugeFit::rows(body(600.0, 196.0), 95.0).unwrap();
+        assert_eq!(low.size(None), Some(95.0));
+        let tall = GaugeFit::rows(body(600.0, 406.0), 200.0).unwrap();
+        assert_eq!(tall.size(None), Some(GAUGE));
+        // dragged, they take the column's width, up to the height there is
+        assert_eq!(tall.size(Some(188.0)), Some(188.0 - 2.0 * GAUGE_SIDE));
+        assert_eq!(tall.size(Some(5000.0)), Some(200.0));
+        assert_eq!(low.size(Some(5000.0)), Some(95.0));
+        // too small, hidden; also for a width no drag saves
+        assert_eq!(tall.size(Some(METRIC_MIN_H + 2.0 * GAUGE_SIDE)), Some(METRIC_MIN_H));
+        for w in [METRIC_MIN_H + 2.0 * GAUGE_SIDE - 1.0, 0.0, -50.0] {
+            assert_eq!(tall.size(Some(w)), None);
+        }
+        // the chart keeps its least width, and a card too narrow or too low has no gauges to drag
+        let narrow = GaugeFit::one(body(380.0, 500.0), 0.0).unwrap();
+        assert!(380.0 - (narrow.max + 2.0 * GAUGE_SIDE + DIVIDER) >= CHART_MIN_W);
+        assert_eq!(GaugeFit::one(body(379.0, 500.0), 0.0), None);
+        assert_eq!(GaugeFit::one(body(600.0, 97.0), 0.0), None);
+        assert_eq!(GaugeFit::one(body(600.0, 121.0), 24.0), None);
+    }
+
+    /// A card's body of 600 × 406 at (100, 100) with two gauges in it, as the mouse meets it.
+    struct DragTest {
+        ctx: egui::Context,
+        widths: GaugeWidths,
+        time: f64,
+    }
+
+    impl DragTest {
+        /// One pass with `events`; returns the gauges' size and the chart's left edge.
+        fn pass(&mut self, events: Vec<egui::Event>) -> (Option<f32>, f32) {
+            self.time += 0.05;
+            let body = Rect::from_min_size(pos2(100.0, 100.0), vec2(600.0, 406.0));
+            let input = egui::RawInput { events, time: Some(self.time), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))), ..Default::default() };
+            let (mut size, mut left) = (None, f32::NAN);
+            let widths = &mut self.widths;
+            let mut out = self.ctx.run_ui(input, |ui| {
+                let fit = GaugeFit::rows(body, 200.0);
+                body_region(ui, body, |ui| gauges_and_chart(ui, Card::Cpu, fit, widths, |_, _, s| size = Some(s), |_, r| left = r.left()));
+            });
+            out.textures_delta.clear(); // no renderer here to hand the font texture to
+            (size, left)
+        }
+
+        fn at(&mut self, x: f32) -> (Option<f32>, f32) {
+            self.pass(vec![egui::Event::PointerMoved(pos2(x, 300.0))])
+        }
+
+        fn button(&mut self, x: f32, pressed: bool) -> (Option<f32>, f32) {
+            let button = egui::PointerButton::Primary;
+            self.pass(vec![egui::Event::PointerButton { pos: pos2(x, 300.0), button, pressed, modifiers: egui::Modifiers::NONE }])
+        }
+    }
+
+    #[test]
+    fn the_divider_is_dragged_hides_the_gauges_and_brings_them_back() {
+        let mut t = DragTest { ctx: egui::Context::default(), widths: GaugeWidths::new(), time: 0.0 };
+        let own = GAUGE + 2.0 * GAUGE_SIDE;
+        assert_eq!(t.pass(vec![]), (Some(GAUGE), 100.0 + own + DIVIDER));
+
+        // 30 px to the right: the gauges grow with the column, saved only when the button is let go
+        let x = 100.0 + own + DIVIDER / 2.0;
+        t.at(x);
+        t.button(x, true);
+        t.at(x + 20.0);
+        assert_eq!(t.at(x + 30.0), (Some(GAUGE + 30.0), 100.0 + own + 30.0 + DIVIDER));
+        assert!(t.widths.is_empty());
+        t.button(x + 30.0, false);
+        assert_eq!(t.widths.get("cpu"), Some(&(own + 30.0)));
+        assert_eq!(t.pass(vec![]), (Some(GAUGE + 30.0), 100.0 + own + 30.0 + DIVIDER));
+
+        // given up with Escape, the width is as before
+        t.at(x + 30.0);
+        t.button(x + 30.0, true);
+        t.at(x - 20.0);
+        assert_eq!(t.at(x - 30.0).0, Some(GAUGE - 30.0));
+        let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        assert_eq!(t.pass(vec![escape]).0, Some(GAUGE + 30.0));
+        t.button(x - 30.0, false);
+        assert_eq!(t.widths.get("cpu"), Some(&(own + 30.0)));
+
+        // dragged to the left until they are too small: the chart takes the whole width
+        t.at(x + 30.0);
+        t.button(x + 30.0, true);
+        t.at(x);
+        assert_eq!(t.at(130.0), (None, 100.0));
+        t.button(130.0, false);
+        assert_eq!(t.widths.get("cpu"), Some(&0.0));
+        assert_eq!(t.pass(vec![]), (None, 100.0));
+
+        // the divider now stands in the card's margin: dragged from there, they are back
+        let hidden = 100.0 - DIVIDER / 2.0;
+        t.at(hidden);
+        t.button(hidden, true);
+        t.at(hidden + 60.0);
+        t.at(hidden + 120.0);
+        t.button(hidden + 120.0, false);
+        assert_eq!(t.widths.get("cpu"), Some(&(120.0 - DIVIDER)));
+        assert_eq!(t.pass(vec![]).0, Some(120.0 - DIVIDER - 2.0 * GAUGE_SIDE));
+
+        // a double click gives them their own size again
+        let x = 100.0 + 120.0 - DIVIDER / 2.0;
+        t.at(x);
+        for pressed in [true, false, true, false] {
+            t.button(x, pressed);
+        }
+        assert!(t.widths.is_empty());
+        assert_eq!(t.pass(vec![]).0, Some(GAUGE));
+    }
+
+    #[test]
+    fn the_gauge_widths_are_kept_with_the_layout() {
+        let s: crate::settings::Settings = serde_json::from_str(r#"{ "dashboard": { "cards": null, "gauges": { "cpu": 0, "memory": 120.0 } } }"#).unwrap();
+        assert_eq!(s.dashboard.gauges.get("cpu"), Some(&0.0));
+        assert!(s.dashboard != DashboardLayout::default(), "Reset is offered");
+        // moving cards keeps them
+        let mut layout = s.dashboard.clone();
+        store(&mut layout, &two_by_two(), two_by_two(), &|_| true);
+        assert_eq!(layout.gauges, s.dashboard.gauges);
+        // a file from before has none
+        let old: crate::settings::Settings = serde_json::from_str(r#"{ "dashboard": { "cards": [] } }"#).unwrap();
+        assert!(old.dashboard.gauges.is_empty());
     }
 
     #[test]
