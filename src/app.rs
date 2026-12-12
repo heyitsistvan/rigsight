@@ -30,6 +30,7 @@ pub struct Pages {
     pub sysinfo: pages::sysinfo::Page,
     pub stress: pages::stress::Page,
     pub benchmark: pages::benchmark::Page,
+    pub overlay: pages::overlay_page::Page,
     pub storage: pages::storage::Page,
     pub ram: pages::ram::Page,
     pub power: pages::power::Page,
@@ -53,6 +54,7 @@ impl Default for Pages {
             sysinfo: Default::default(),
             stress: Default::default(),
             benchmark: Default::default(),
+            overlay: Default::default(),
             storage: Default::default(),
             ram: Default::default(),
             power: Default::default(),
@@ -78,6 +80,7 @@ impl Pages {
             PageId::SystemInfo => &mut self.sysinfo,
             PageId::TempStress => &mut self.stress,
             PageId::Benchmark => &mut self.benchmark,
+            PageId::Overlay => &mut self.overlay,
             PageId::Storage => &mut self.storage,
             PageId::Ram => &mut self.ram,
             PageId::Power => &mut self.power,
@@ -116,6 +119,8 @@ pub struct App {
     nav_filter: String,
     /// Settings › Appearance › Zoom; None when a screenshot's `--ppp` sets the zoom.
     zoom: Option<ZoomSync>,
+    /// The overlay window, its frame-rate reader and its shortcut.
+    overlay: crate::overlay::Overlay,
 }
 
 /// Keeps egui's zoom and the zoom setting in step. A change made in Settings is given to egui; one made with Ctrl +,
@@ -197,6 +202,7 @@ impl App {
             caption: crate::caption::Caption::new(cc),
             applied_look: Some(look),
             nav_filter: String::new(),
+            overlay: Default::default(),
             zoom,
         }
     }
@@ -249,7 +255,7 @@ impl App {
         });
         ui.add_space(8.0);
         let groups: [(&str, &[PageId]); 4] = [
-            ("Main", &[PageId::Dashboard, PageId::SystemInfo, PageId::TempStress, PageId::Benchmark]),
+            ("Main", &[PageId::Dashboard, PageId::SystemInfo, PageId::TempStress, PageId::Benchmark, PageId::Overlay]),
             ("Hardware", &[PageId::Storage, PageId::Ram, PageId::Power, PageId::Network]),
             ("Software", &[PageId::Apps, PageId::Services, PageId::Processes, PageId::Startup, PageId::Tools]),
             ("Diagnostics", &[PageId::Health, PageId::Events, PageId::Crashes, PageId::Drivers]),
@@ -463,6 +469,12 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Transparent, for the overlay's window (eframe clears every window with this colour); the main window's panels
+    /// paint all of it.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.sync_theme(ctx);
         if let Some(c) = &mut self.caption {
@@ -489,6 +501,10 @@ impl eframe::App for App {
         if let Some(z) = &mut self.zoom
             && z.sync(&ctx, &mut self.settings.zoom)
         {
+            self.settings.save();
+        }
+        // not in screenshots: they show the main window only, and must not put a window over the desktop
+        if self.overlay.frame(&ctx, &mut self.settings.overlay, pal.accent, &self.live, self.screenshot.is_none()) {
             self.settings.save();
         }
         egui::Panel::left("sidebar")
@@ -519,6 +535,7 @@ impl eframe::App for App {
                 nav: &mut nav,
                 toasts: &mut toasts,
                 settings_changed: &mut settings_changed,
+                overlay: &self.overlay,
             };
             egui::ScrollArea::vertical().id_salt(("page", page.slug())).auto_shrink([false, false]).show(ui, |ui| {
                 self.pages.get(page).ui(ui, &mut cx);

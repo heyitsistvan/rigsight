@@ -5,9 +5,11 @@
 //!
 //! Temperature sources, best first: LibreHardwareMonitor / OpenHardwareMonitor WMI (when that app is running),
 //! the PawnIO sensor driver (processor temperature, when installed and Rigsight runs as administrator),
-//! nvidia-smi (NVIDIA GPUs), the ACPI thermal-zone counter. Missing values stay `None` and are shown as "—".
+//! nvidia-smi (NVIDIA GPUs), what a graphics card's driver reports to Windows (cards of any make, `gpusensor`), the
+//! ACPI thermal-zone counter. Missing values stay `None` and are shown as "—".
 
 use crate::collect::cpusensor::{self, CpuSensors, SensorDriver};
+use crate::collect::gpusensor;
 use crate::collect::taskmgr::{self, Luid, ProcessTable};
 use crate::pdh::Pdh;
 use crate::wmiq::{self, RowExt};
@@ -111,6 +113,9 @@ pub struct GpuLive {
     pub fan_pct: Option<f32>,
     /// Where `load` comes from: "Windows" (Task Manager's figure) or "nvidia-smi".
     pub load_source: &'static str,
+    /// Where the temperature and clocks come from when not from LibreHardwareMonitor: "nvidia-smi", "Windows"
+    /// (what the card's driver reports to Windows; its temperature is the one Task Manager shows) or "" without any.
+    pub source: &'static str,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -325,6 +330,8 @@ struct Sampler {
     /// The PawnIO sensor driver, and its last reading (the reader itself waits between attempts to open it).
     cpu_reader: cpusensor::Reader,
     cpu_sensor: CpuSensors,
+    /// What the graphics drivers report to Windows (temperature and clocks), for cards nothing else reads.
+    gpu_reader: gpusensor::Reader,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -414,6 +421,7 @@ impl Sampler {
             primed,
             cpu_reader: cpusensor::Reader::new(),
             cpu_sensor: CpuSensors::default(),
+            gpu_reader: gpusensor::Reader::default(),
         }
     }
 
@@ -761,6 +769,7 @@ impl Sampler {
                 }
             };
             g.temp = g.temp.or(nv.temp);
+            g.source = "nvidia-smi";
             if nv.util.is_some() {
                 g.load = nv.util;
                 g.load_source = "nvidia-smi";
@@ -802,10 +811,23 @@ impl Sampler {
                 g.power_w = sensors.iter().filter(mine).find(|s| s.kind == SensorKind::Power).map(|s| s.value);
             }
         }
+        // what the card's own driver reports to Windows fills what is still missing: the temperature of an AMD or
+        // Intel card without LibreHardwareMonitor running, for one
+        for g in gpus.iter_mut().filter(|g| g.temp.is_none() || g.clock_mhz.is_none() || g.mem_clock_mhz.is_none()) {
+            let luid = self.adapters.iter().find(|(_, n)| n.eq_ignore_ascii_case(&g.name) || n.contains(&g.name) || g.name.contains(n.as_str())).map(|(l, _)| *l);
+            let Some(r) = luid.and_then(|l| self.gpu_reader.read(l)) else { continue };
+            let before = (g.temp, g.clock_mhz, g.mem_clock_mhz);
+            g.temp = g.temp.or(r.temp);
+            g.clock_mhz = g.clock_mhz.or(r.clock_mhz);
+            g.mem_clock_mhz = g.mem_clock_mhz.or(r.mem_clock_mhz);
+            if g.source.is_empty() && (g.temp, g.clock_mhz, g.mem_clock_mhz) != before {
+                g.source = "Windows";
+            }
+        }
         // the sensor table also lists the GPU values we have from other sources
         if self.lhm_cache.iter().all(|s| s.group != "GPU") {
-            let src: &'static str = if self.nv_cache.is_empty() { "Windows" } else { "nvidia-smi" };
             for g in &gpus {
+                let src: &'static str = if g.source.is_empty() { "Windows" } else { g.source };
                 let mut add = |name: &str, kind: SensorKind, v: Option<f32>, src: &'static str| {
                     if let Some(v) = v {
                         let key = format!("GPU/{}/{}", g.name, name);

@@ -12,6 +12,8 @@ pub mod diskbench;
 pub mod drivers;
 pub mod events;
 pub mod evt;
+pub mod fps;
+pub mod gpusensor;
 pub mod memstat;
 pub mod netdiag;
 pub mod netwifi;

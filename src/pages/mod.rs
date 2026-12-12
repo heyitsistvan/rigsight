@@ -10,6 +10,7 @@ pub mod drivers;
 pub mod events;
 pub mod health;
 pub mod network;
+pub mod overlay_page;
 pub mod power;
 pub mod processes;
 pub mod ram;
@@ -34,6 +35,7 @@ pub enum PageId {
     SystemInfo,
     TempStress,
     Benchmark,
+    Overlay,
     Storage,
     Ram,
     Power,
@@ -51,11 +53,12 @@ pub enum PageId {
 }
 
 impl PageId {
-    pub const ALL: [PageId; 18] = [
+    pub const ALL: [PageId; 19] = [
         PageId::Dashboard,
         PageId::SystemInfo,
         PageId::TempStress,
         PageId::Benchmark,
+        PageId::Overlay,
         PageId::Storage,
         PageId::Ram,
         PageId::Power,
@@ -78,6 +81,7 @@ impl PageId {
             PageId::SystemInfo => "System Info",
             PageId::TempStress => "Temp & Stress",
             PageId::Benchmark => "Benchmark",
+            PageId::Overlay => "Overlay",
             PageId::Storage => "Storage",
             PageId::Ram => "RAM Memory",
             PageId::Power => "Power",
@@ -101,6 +105,7 @@ impl PageId {
             PageId::SystemInfo => "The whole PC on one screen",
             PageId::TempStress => "Live sensors • Stress tests",
             PageId::Benchmark => "Marks from 1 to 10 for processor, memory and storage",
+            PageId::Overlay => "Readings over games and other programs",
             PageId::Storage => "Health, SMART, activity, speed",
             PageId::Ram => "Modules, slots, live use, memory test",
             PageId::Power => "Battery, power plans, sleep",
@@ -126,6 +131,7 @@ impl PageId {
             PageId::SystemInfo => "desktop",
             PageId::TempStress => "temperature",
             PageId::Benchmark => "nav_benchmark",
+            PageId::Overlay => "eye",
             PageId::Storage => "hard_drive",
             PageId::Ram => "memory",
             PageId::Power => "battery_5",
@@ -150,6 +156,7 @@ impl PageId {
             PageId::SystemInfo => "sysinfo",
             PageId::TempStress => "stress",
             PageId::Benchmark => "benchmark",
+            PageId::Overlay => "overlay",
             PageId::Storage => "storage",
             PageId::Ram => "ram",
             PageId::Power => "power",
@@ -185,6 +192,8 @@ pub struct Cx<'a> {
     pub toasts: &'a mut Vec<(Status, String)>,
     /// Set when settings changed and must be saved / re-applied.
     pub settings_changed: &'a mut bool,
+    /// The overlay: its frame-rate reader and shortcut state, for the Overlay page.
+    pub overlay: &'a crate::overlay::Overlay,
 }
 
 impl Cx<'_> {

@@ -79,6 +79,121 @@ pub struct DashCard {
     pub h: i32,
 }
 
+/// Where the overlay sits on its display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum OverlayCorner {
+    #[default]
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+/// The overlay's readings: a row for each part, or everything on one line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum OverlayLayout {
+    #[default]
+    Rows,
+    Line,
+}
+
+/// A shortcut that works in every program: modifiers and a key, named as egui names it ("F10", "O", "5").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shortcut {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub key: String,
+}
+
+impl Shortcut {
+    pub fn label(&self) -> String {
+        let mut parts = Vec::new();
+        for (on, name) in [(self.ctrl, "Ctrl"), (self.shift, "Shift"), (self.alt, "Alt")] {
+            if on {
+                parts.push(name.to_string());
+            }
+        }
+        parts.push(self.key.clone());
+        parts.join(" + ")
+    }
+}
+
+/// The overlay: a small window over other programs with the readings chosen here (`crate::overlay` draws it).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OverlaySettings {
+    pub enabled: bool,
+    /// The readings shown, by id (`crate::overlay::Item`); an id this version does not know is skipped.
+    pub items: Vec<String>,
+    pub corner: OverlayCorner,
+    /// The display, by its device name (`\\.\DISPLAY2`); empty, or one no longer connected, = the main display.
+    pub display: String,
+    /// Distance from the display's edges, in pixels at the display's scaling.
+    pub margin: f32,
+    pub layout: OverlayLayout,
+    /// Text size, in points at the display's scaling (the Zoom setting does not change it).
+    pub text_size: f32,
+    /// 0 = no background behind the text, 1 = an opaque one.
+    pub background_opacity: f32,
+    pub text_opacity: f32,
+    /// A dark edge under the text, to keep it readable over bright pictures.
+    pub shadow: bool,
+    /// Shows and hides the overlay from any program; none by default, so no program's shortcut is taken unasked.
+    pub shortcut: Option<Shortcut>,
+}
+
+pub const OVERLAY_DEFAULT_ITEMS: [&str; 7] = ["fps", "frame-time", "cpu-load", "cpu-temp", "gpu-load", "gpu-temp", "ram-used"];
+
+impl Default for OverlaySettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            items: OVERLAY_DEFAULT_ITEMS.iter().map(|s| s.to_string()).collect(),
+            corner: OverlayCorner::TopLeft,
+            display: String::new(),
+            margin: 16.0,
+            layout: OverlayLayout::Rows,
+            text_size: 13.0,
+            background_opacity: 0.55,
+            text_opacity: 1.0,
+            shadow: true,
+            shortcut: None,
+        }
+    }
+}
+
+impl OverlaySettings {
+    pub const MARGIN: std::ops::RangeInclusive<f32> = 0.0..=400.0;
+    pub const TEXT_SIZE: std::ops::RangeInclusive<f32> = 9.0..=28.0;
+    pub const TEXT_OPACITY: std::ops::RangeInclusive<f32> = 0.2..=1.0;
+
+    /// The values kept in the ranges offered (a hand-edited settings.json may have anything).
+    pub fn clamped(mut self) -> Self {
+        let d = Self::default();
+        let fit = |v: f32, r: &std::ops::RangeInclusive<f32>, default: f32| if v.is_finite() { v.clamp(*r.start(), *r.end()) } else { default };
+        self.margin = fit(self.margin, &Self::MARGIN, d.margin);
+        self.text_size = fit(self.text_size, &Self::TEXT_SIZE, d.text_size);
+        self.background_opacity = fit(self.background_opacity, &(0.0..=1.0), d.background_opacity);
+        self.text_opacity = fit(self.text_opacity, &Self::TEXT_OPACITY, d.text_opacity);
+        self
+    }
+
+    pub fn shows(&self, id: &str) -> bool {
+        self.items.iter().any(|i| i == id)
+    }
+
+    pub fn set_shown(&mut self, id: &str, on: bool) {
+        self.items.retain(|i| i != id);
+        if on {
+            self.items.push(id.to_string());
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -96,6 +211,7 @@ pub struct Settings {
     pub dashboard: DashboardLayout,
     /// The size of text and controls relative to the system's display scaling: 1.0 = as the system scales them.
     pub zoom: f32,
+    pub overlay: OverlaySettings,
 }
 
 /// The zoom range offered (Settings, Ctrl + and Ctrl −).
@@ -125,6 +241,7 @@ impl Default for Settings {
             sidebar_compact: false,
             dashboard: DashboardLayout::default(),
             zoom: 1.0,
+            overlay: OverlaySettings::default(),
         }
     }
 }
@@ -140,6 +257,7 @@ impl Settings {
     pub fn load() -> Self {
         let mut s: Settings = std::fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         s.zoom = clamp_zoom(s.zoom);
+        s.overlay = s.overlay.clamped();
         s.publish();
         s
     }

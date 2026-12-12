@@ -23,6 +23,7 @@ mod icons_data;
 mod inventory;
 mod logic;
 mod mark;
+mod overlay;
 mod pages;
 mod pdh;
 mod report;
