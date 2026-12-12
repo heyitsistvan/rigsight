@@ -31,6 +31,7 @@ mod sampler;
 mod sensor_setup;
 mod settings;
 mod theme;
+mod tray;
 mod util;
 mod widgets;
 mod wmiq;
@@ -198,7 +199,8 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
-    if args.iter().any(|a| a == sensor_setup::INSTALL_ARG) {
+    let installing = args.iter().any(|a| a == sensor_setup::INSTALL_ARG);
+    if installing {
         sensor_setup::install_on_start();
     }
     let page = arg_value(&args, "--page").and_then(|s| PageId::from_slug(&s)).unwrap_or(PageId::Dashboard);
@@ -221,6 +223,11 @@ fn main() -> eframe::Result<()> {
         ppp: arg_value(&args, "--ppp").and_then(|p| p.parse().ok()).filter(|p: &f32| (0.5..=4.0).contains(p)),
         geometry_done: false,
     });
+    // Rigsight is already running, hidden in the notification area for the overlay: open that one instead of a
+    // second (whose overlay would cover the first's)
+    if screenshot.is_none() && !installing && tray::open_hidden() {
+        return Ok(());
+    }
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

@@ -121,6 +121,8 @@ pub struct App {
     zoom: Option<ZoomSync>,
     /// The overlay window, its frame-rate reader and its shortcut.
     overlay: crate::overlay::Overlay,
+    /// The notification-area icon, shown while the window is hidden there for the overlay.
+    tray: crate::tray::Tray,
 }
 
 /// Keeps egui's zoom and the zoom setting in step. A change made in Settings is given to egui; one made with Ctrl +,
@@ -203,7 +205,35 @@ impl App {
             applied_look: Some(look),
             nav_filter: String::new(),
             overlay: Default::default(),
+            tray: Default::default(),
             zoom,
+        }
+    }
+
+    /// The close button (or Alt+F4) with the overlay on hides the window in the notification area, and the overlay
+    /// stays; the icon there opens it again or ends Rigsight. Runs in `logic`, which also runs with the window hidden.
+    fn handle_tray(&mut self, ctx: &egui::Context) {
+        use egui::ViewportCommand;
+        let keep_running = self.settings.overlay.enabled && self.screenshot.is_none() && crate::tray::available();
+        if keep_running && !crate::tray::quitting() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            self.tray.show(ctx);
+        }
+        match self.tray.take_action() {
+            Some(crate::tray::Action::Open) => {
+                self.tray.hide();
+                ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                if ctx.input(|i| i.viewport().minimized) == Some(true) {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                }
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+            Some(crate::tray::Action::Exit) => {
+                self.tray.hide();
+                crate::tray::quit(ctx);
+            }
+            None => {}
         }
     }
 
@@ -380,7 +410,7 @@ impl App {
                     let b = widgets::icon_button(ui, "shield", "Run as administrator", pal.warn);
                     if b.on_hover_text("SMART data, some sensors and some Windows settings need administrator rights. Restarts the app elevated.").clicked() {
                         if crate::util::restart_elevated() {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                            crate::tray::quit(ui.ctx());
                         }
                     }
                 }
@@ -441,7 +471,7 @@ impl App {
             s.geometry_done = true;
         }
         if s.done.load(std::sync::atomic::Ordering::Acquire) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            crate::tray::quit(ctx);
             return;
         }
         if !s.requested && self.started.elapsed() >= s.after {
@@ -490,6 +520,7 @@ impl eframe::App for App {
             }
         }
         self.handle_screenshot(ctx);
+        self.handle_tray(ctx);
         // charts move every second even without input
         ctx.request_repaint_after(Duration::from_millis(1000));
     }

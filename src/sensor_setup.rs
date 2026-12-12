@@ -67,7 +67,7 @@ pub fn button(ui: &mut Ui, driver: &SensorDriver) {
             if widgets::button(ui, "🛡 Show temperature").on_hover_text("Restarts Rigsight as administrator: reading the sensor driver needs it").clicked()
                 && crate::util::restart_elevated()
             {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                crate::tray::quit(ui.ctx());
             }
         }
         _ => {}
@@ -112,7 +112,7 @@ pub fn frame(ctx: &egui::Context) -> Option<(Status, String)> {
         if crate::util::is_elevated() {
             st.installing = Some(start(ctx));
         } else if restart_to_install() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            crate::tray::quit(ctx);
         } else {
             msg = Some((Status::Info, "Not enabled: Rigsight was not restarted as administrator.".to_string()));
         }

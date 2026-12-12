@@ -1617,7 +1617,7 @@ fn smart_missing(ui: &mut Ui, cx: &mut Cx, smart: Option<&SmartScan>) {
         ui.horizontal_wrapped(|ui| {
             widgets::status_text(ui, Status::Warn, "SMART needs administrator rights.");
             if widgets::button(ui, "🛡 Run as administrator").clicked() && crate::util::restart_elevated() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                crate::tray::quit(ui.ctx());
             }
         });
     }

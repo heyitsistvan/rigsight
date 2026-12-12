@@ -60,8 +60,9 @@ impl Page {
                 ui,
                 true,
                 "Show the overlay",
-                "Stays on top while Rigsight runs, also with its window minimized. Over a game it shows in borderless or \
-                 windowed mode; Windows draws nothing over exclusive full screen.",
+                "Stays on top while Rigsight runs, also with its window minimized or closed: closing the window then \
+                 keeps Rigsight in the notification area, where its icon opens it again or exits. Over a game it shows \
+                 in borderless or windowed mode; Windows draws nothing over exclusive full screen.",
                 |ui| changed |= widgets::toggle(ui, &mut s.enabled).changed(),
             );
             if self.capturing {
