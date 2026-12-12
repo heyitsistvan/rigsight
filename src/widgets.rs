@@ -488,12 +488,16 @@ pub fn fill_color(frac: f32) -> Color32 {
     }
 }
 
-/// Label left, value right, bar below (drive usage rows).
+/// Label left, value right, bar below (drive usage rows). The value is placed first, so a long label is shortened
+/// (the whole label on hover) instead of running into it.
 pub fn usage_row(ui: &mut Ui, left: &str, right: &str, frac: f32, color: Color32) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(left).color(p().text).size(13.0));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(RichText::new(right).color(color).size(13.0));
+            ui.add_space(8.0);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(left).color(p().text).size(13.0)).truncate());
+            });
         });
     });
     let w = ui.available_width();

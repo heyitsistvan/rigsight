@@ -340,6 +340,13 @@ impl App {
                 if widgets::icon_button(ui, "stethoscope", "Health", pal.text).on_hover_text("Open the Health Check").clicked() {
                     self.page = PageId::Health;
                 }
+                if self.page == PageId::Dashboard {
+                    let editing = &mut self.pages.dashboard.editing;
+                    let (icon, text) = if *editing { ("checkmark", "Done") } else { ("edit", "Customize") };
+                    if widgets::icon_button(ui, icon, text, pal.text).on_hover_text("Move, resize, add and remove the dashboard's cards").clicked() {
+                        *editing = !*editing;
+                    }
+                }
             });
         });
         ui.add_space(10.0);
@@ -444,6 +451,10 @@ impl eframe::App for App {
             .show(ui, |ui| self.sidebar(ui));
 
         egui::CentralPanel::default().frame(Frame::new().fill(pal.bg).inner_margin(Margin { left: 22, right: 22, top: 16, bottom: 10 })).show(ui, |ui| {
+            // customizing ends when another page is opened
+            if self.page != PageId::Dashboard {
+                self.pages.dashboard.editing = false;
+            }
             self.header(ui);
             let mut nav = None;
             let mut toasts: Vec<(Status, String)> = Vec::new();

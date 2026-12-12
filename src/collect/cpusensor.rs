@@ -30,6 +30,8 @@ static AMD_MODULE: &[u8] = include_bytes!("../../assets/pawnio/AMDFamily17.bin")
 static INTEL_MODULE: &[u8] = include_bytes!("../../assets/pawnio/IntelMSR.bin");
 
 const RETRY: Duration = Duration::from_secs(10);
+/// How long a temperature is kept when another monitoring program holds the PCI lock at the moment of a read.
+const HOLD: Duration = Duration::from_secs(3);
 /// Set by [`retry_soon`]: the next read tries the driver at once instead of waiting out [`RETRY`].
 static RETRY_NOW: AtomicBool = AtomicBool::new(false);
 /// What PawnIO answers when a module refuses the processor (STATUS_NOT_SUPPORTED as a Win32 code).
@@ -101,6 +103,8 @@ pub struct Reader {
     /// Joules per count of the energy counters, and the unit register it came from; None when power is not read.
     energy_unit: Option<(f64, u64)>,
     counters: Vec<Counter>,
+    /// AMD only: each sensor's last reading and when it was read, for a read that meets a busy PCI lock.
+    held: Vec<(String, f32, Instant)>,
     driver: SensorDriver,
     version: Option<String>,
     last_try: Option<Instant>,
@@ -136,6 +140,7 @@ impl Reader {
             raw: Vec::new(),
             energy_unit: None,
             counters: Vec::new(),
+            held: Vec::new(),
             driver,
             version: None,
             last_try: None,
@@ -169,6 +174,7 @@ impl Reader {
                 self.driver = SensorDriver::NotRunning(code);
                 self.last_try = Some(Instant::now());
                 self.problem = Some(format!("Reading stopped (error {code})."));
+                self.held.clear();
                 out.driver = self.driver.clone();
                 out.package = None;
                 out.sensors.clear();
@@ -309,6 +315,7 @@ impl Reader {
             },
             None => {} // another tool held the PCI lock for 10 ms: no value this time
         }
+        let mut busy = tctl_raw.is_none();
         for i in 0..layout.ccd_count {
             match smn(dev, pci, layout.ccd_base + i * 4) {
                 Ok(Some(raw)) => {
@@ -317,12 +324,17 @@ impl Reader {
                         out.sensors.push((format!("CCD {}", i + 1), t));
                     }
                 }
-                Ok(None) => {}
+                Ok(None) => busy = true,
                 Err(code) => {
                     self.problem = Some(format!("Reading CCD {} failed (error {code}).", i + 1));
                     break;
                 }
             }
+        }
+        // Another monitoring program polling at the same moment would otherwise blank the temperature for a second.
+        hold(&mut self.held, &mut out.sensors, busy, Instant::now());
+        if busy && out.package.is_none() {
+            out.package = out.sensors.iter().find(|(n, _)| n == "Core (Tdie)" || n == "Core (Tctl/Tdie)").map(|s| s.1);
         }
         Ok(())
     }
@@ -478,6 +490,20 @@ impl Drop for PciGuard<'_> {
         unsafe {
             let _ = ReleaseMutex(self.0.0);
         }
+    }
+}
+
+/// Records this read's values in `held`. When the read met a busy PCI lock, `read` becomes every held value at most
+/// [`HOLD`] old (this read's where it has one), in the order the sensors were first read.
+fn hold(held: &mut Vec<(String, f32, Instant)>, read: &mut Vec<(String, f32)>, busy: bool, now: Instant) {
+    for (name, v) in read.iter() {
+        match held.iter_mut().find(|h| h.0 == *name) {
+            Some(h) => (h.1, h.2) = (*v, now),
+            None => held.push((name.clone(), *v, now)),
+        }
+    }
+    if busy {
+        *read = held.iter().filter(|h| now.duration_since(h.2) <= HOLD).map(|h| (h.0.clone(), h.1)).collect();
     }
 }
 
@@ -682,6 +708,28 @@ mod tests {
 
     fn cpu(vendor: &str, family: u32, model: u32, brand: &str, dts: bool, ptm: bool) -> Cpu {
         Cpu { vendor: vendor.to_owned(), family, model, brand: brand.to_owned(), dts, ptm }
+    }
+
+    #[test]
+    fn busy_lock_keeps_recent_readings() {
+        let row = |n: &str, v: f32| (n.to_owned(), v);
+        let t0 = Instant::now();
+        let mut held = Vec::new();
+        let mut read = vec![row("Core (Tdie)", 50.0), row("Core (Tctl)", 60.0), row("CCD 1", 55.0)];
+        hold(&mut held, &mut read, false, t0);
+        assert_eq!(read.len(), 3);
+        // Tctl met a busy lock, CCD 1 was read: the held Tdie and Tctl come back, in their order, with the new CCD 1
+        let mut read = vec![row("CCD 1", 57.0)];
+        hold(&mut held, &mut read, true, t0 + Duration::from_secs(1));
+        assert_eq!(read, vec![row("Core (Tdie)", 50.0), row("Core (Tctl)", 60.0), row("CCD 1", 57.0)]);
+        // a reading older than HOLD is not shown again
+        let mut read = vec![row("CCD 1", 58.0)];
+        hold(&mut held, &mut read, true, t0 + Duration::from_secs(5));
+        assert_eq!(read, vec![row("CCD 1", 58.0)]);
+        // without a busy lock, only what was read is shown
+        let mut read = vec![row("CCD 1", 59.0)];
+        hold(&mut held, &mut read, false, t0 + Duration::from_secs(6));
+        assert_eq!(read, vec![row("CCD 1", 59.0)]);
     }
 
     #[test]

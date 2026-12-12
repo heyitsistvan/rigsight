@@ -58,6 +58,27 @@ impl Accent {
     }
 }
 
+/// The dashboard's layout: its cards on a 12-column grid. The cards are kept by name (`pages::dashboard` knows them),
+/// so a name this version does not know is skipped instead of making the whole file unreadable.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DashboardLayout {
+    /// None = the default layout; an empty list = every card removed.
+    pub cards: Option<Vec<DashCard>>,
+}
+
+/// A card's place and size in grid cells (columns across, rows down). A card without a size (0) is placed where it
+/// fits, at its default size.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DashCard {
+    pub id: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -72,6 +93,7 @@ pub struct Settings {
     pub cpu_temp_warn: f32,
     pub cpu_temp_crit: f32,
     pub sidebar_compact: bool,
+    pub dashboard: DashboardLayout,
 }
 
 impl Default for Settings {
@@ -85,6 +107,7 @@ impl Default for Settings {
             cpu_temp_warn: 85.0,
             cpu_temp_crit: 95.0,
             sidebar_compact: false,
+            dashboard: DashboardLayout::default(),
         }
     }
 }
